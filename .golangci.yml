@@ -1,0 +1,6 @@
+version: "2"
+linters:
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling

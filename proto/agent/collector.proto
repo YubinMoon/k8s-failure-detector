@@ -1,0 +1,159 @@
+syntax = "proto3";
+
+package agent;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/YubinMoon/k8s-failure-detector/proto/agent";
+
+// Agent → Collector. 실패는 gRPC 상태 코드로 알린다.
+service Collector {
+  rpc Report(ReportBatch) returns (Ack);   // 수집 결과 묶음
+  // 요청 타입을 전체 이름으로 적는다: 그냥 Heartbeat라고 쓰면 같은 이름의 이 RPC로 해석되어 컴파일되지 않는다.
+  rpc Heartbeat(.agent.Heartbeat) returns (Ack);  // 생존 신호, 보고와 별도 호출
+}
+
+message Ack {}
+
+message ReportBatch {
+  repeated Report reports = 1;  // 아직 보내지 못한 보고를 순서대로
+}
+
+message Report {
+  string agent_id = 1;                        // Agent Pod 이름
+  string node = 2;                            // Agent가 실행 중인 노드
+  uint64 seq = 3;                             // 보고 순번, Agent 시작 시 0부터
+  google.protobuf.Timestamp observed_at = 4;  // 수집 시각 (UTC)
+  NodeMetrics node_metrics = 5;
+  repeated PodMetrics pods = 6;
+  repeated Probe probes = 7;
+  repeated NodeProbe node_probes = 8;
+  repeated Missing missing = 9;
+}
+
+message NodeMetrics {
+  optional double cpu_percent = 1;         // %, 노드 전체 코어 기준
+  optional uint32 cpu_cores = 2;           // /proc/stat의 cpuN 줄 수
+  optional uint64 memory_bytes = 3;        // 사용량
+  optional uint64 memory_total_bytes = 4;  // MemTotal
+  optional double memory_percent = 5;
+  repeated InterfaceMetrics network = 6;   // lo, veth 등 제외
+}
+
+message InterfaceMetrics {
+  string iface = 1;
+  optional uint64 rx_bytes = 2;   // 누적
+  optional uint64 tx_bytes = 3;
+  optional double rx_bps = 4;     // bytes/s
+  optional double tx_bps = 5;
+  optional uint64 rx_errors = 6;  // 누적
+  optional uint64 tx_errors = 7;
+  optional uint64 rx_drops = 8;
+  optional uint64 tx_drops = 9;
+}
+
+message PodMetrics {
+  string namespace = 1;  // 1~8: Kubernetes API 메타데이터
+  string pod = 2;
+  string pod_uid = 3;
+  string service = 4;
+  string workload = 5;   // 예: Deployment/cartservice
+  string phase = 6;
+  bool ready = 7;
+  uint32 restarts = 8;
+  PodNetwork network = 9;  // Pod 네트워크 namespace의 eth0
+  repeated ContainerMetrics containers = 10;
+}
+
+message PodNetwork {
+  optional uint64 rx_bytes = 1;  // 누적
+  optional uint64 tx_bytes = 2;
+  optional double rx_bps = 3;    // bytes/s
+  optional double tx_bps = 4;
+}
+
+message ContainerMetrics {
+  string name = 1;
+  string container_id = 2;
+  optional double cpu_millicores = 3;  // cgroup cpu.stat
+  optional uint64 memory_bytes = 4;    // cgroup memory.current
+}
+
+enum ProbeProtocol {
+  PROBE_PROTOCOL_UNSPECIFIED = 0;
+  PROBE_PROTOCOL_GRPC = 1;
+  PROBE_PROTOCOL_HTTP = 2;
+  PROBE_PROTOCOL_TCP = 3;
+}
+
+enum ProbeResult {
+  PROBE_RESULT_UNSPECIFIED = 0;
+  PROBE_RESULT_OK = 1;
+  PROBE_RESULT_TIMEOUT = 2;
+  PROBE_RESULT_REFUSED = 3;
+  PROBE_RESULT_HTTP_ERROR = 4;
+  PROBE_RESULT_GRPC_NOT_SERVING = 5;
+  PROBE_RESULT_ERROR = 6;
+  PROBE_RESULT_NOT_APPLICABLE = 7;
+}
+
+// 헬스체크 (Agent → 자기 노드 Pod)
+message Probe {
+  string target_pod = 1;                // <namespace>/<pod>
+  string service = 2;
+  string source = 3;                    // agent:<노드>
+  optional ProbeProtocol protocol = 4;  // 대상에서 빠진 Pod는 비움
+  optional string address = 5;          // Pod IP:port
+  ProbeResult result = 6;
+  optional double latency_ms = 7;       // result가 OK일 때만
+  optional uint32 http_status = 8;      // HTTP 응답을 받았을 때만
+}
+
+// 노드 사이 측정의 한 단계(TCP 연결 또는 gRPC health) 결과
+message ProbeOutcome {
+  ProbeResult result = 1;          // tcp: OK|TIMEOUT|REFUSED|ERROR, grpc: OK|TIMEOUT|GRPC_NOT_SERVING|ERROR
+  optional double latency_ms = 2;  // result가 OK일 때만
+}
+
+// 노드 사이 측정 (Agent → 다른 노드 Agent)
+message NodeProbe {
+  string target_node = 1;
+  string target_agent_pod = 2;
+  string address = 3;     // 상대 Agent Pod IP:gRPC 포트
+  ProbeOutcome tcp = 4;   // latency_ms = TCP 연결 시간(RTT)
+  ProbeOutcome grpc = 5;  // TCP 연결이 실패하면 비움
+}
+
+enum MissingSource {
+  MISSING_SOURCE_UNSPECIFIED = 0;
+  MISSING_SOURCE_PROCFS = 1;
+  MISSING_SOURCE_CGROUP = 2;
+  MISSING_SOURCE_POD_NETNS = 3;
+  MISSING_SOURCE_KUBERNETES_API = 4;
+}
+
+enum MissingReason {
+  MISSING_REASON_UNSPECIFIED = 0;
+  MISSING_REASON_FIRST_SAMPLE = 1;
+  MISSING_REASON_COUNTER_RESET = 2;
+  MISSING_REASON_CGROUP_NOT_FOUND = 3;
+  MISSING_REASON_READ_ERROR = 4;
+}
+
+// 값이 비어 있는 항목과 사유
+message Missing {
+  MissingSource source = 1;
+  string target = 2;  // 노드 이름, <namespace>/<pod>, 컨테이너 ID, 인터페이스 이름
+  string field = 3;   // 비어 있는 필드 이름
+  MissingReason reason = 4;
+}
+
+message Heartbeat {
+  string agent_id = 1;
+  string node = 2;
+  uint64 seq = 3;                            // Heartbeat 순번, Agent 시작 시 0부터
+  google.protobuf.Timestamp started_at = 4;  // Agent 시작 시각
+  google.protobuf.Timestamp sent_at = 5;
+  uint64 send_failures = 6;                  // 실패로 끝난 Collector RPC 호출 수(누적)
+  uint64 dropped_reports = 7;                // 버린 보고 수(누적)
+}
