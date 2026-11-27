@@ -97,8 +97,9 @@ func Load(getenv func(string) string) (Config, error) {
 		HostCgroup:        l.str("HOST_CGROUP", "/host/sys/fs/cgroup"),
 	}
 	// 빈 목록은 ","처럼 구분자만 적어 지정한다. getenv로는 빈 값과 미설정을 구분할 수 없어 빈 값에는 기본값을 쓴다.
-	for p := range strings.SplitSeq(l.str("NODE_IFACE_EXCLUDE", "lo,veth"), ",") {
-		if p = strings.TrimSpace(p); p != "" {
+	for _, p := range strings.Split(l.str("NODE_IFACE_EXCLUDE", "lo,veth"), ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
 			c.NodeIfaceExclude = append(c.NodeIfaceExclude, p)
 		}
 	}

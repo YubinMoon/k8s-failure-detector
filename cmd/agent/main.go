@@ -33,21 +33,19 @@ func run() int {
 		return 1
 	}
 	slog.Info("agent starting", "config", fmt.Sprintf("%+v", cfg))
-	fail := func(msg string, err error) int {
-		slog.Error(msg, "err", err)
-		return 1
-	}
 
 	// SIGTERM이나 SIGINT(Ctrl+C)를 받으면 ctx가 끝난다.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
 	// 다른 노드의 Agent가 노드 사이 측정에 쓰는 gRPC health 서버. 서비스 ""는 SERVING으로 시작한다.
-	grpcSrv, healthSrv := grpc.NewServer(), health.NewServer()
+	grpcSrv := grpc.NewServer()
+	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
 	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort))
 	if err != nil {
-		return fail("grpc listen failed", err)
+		slog.Error("grpc listen failed", "err", err)
+		return 1
 	}
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil {
@@ -57,11 +55,13 @@ func run() int {
 
 	client, err := kube.NewClient()
 	if err != nil {
-		return fail("kubernetes client failed", err)
+		slog.Error("kubernetes client failed", "err", err)
+		return 1
 	}
 	conn, err := transport.Dial(cfg)
 	if err != nil {
-		return fail("collector dial failed", err)
+		slog.Error("collector dial failed", "err", err)
+		return 1
 	}
 	sender := transport.NewSender(pb.NewCollectorClient(conn), cfg,
 		transport.Identity{AgentID: cfg.PodName, Node: cfg.NodeName, StartedAt: started})

@@ -73,7 +73,7 @@ func CPUUsageUsec(containerDir string) (uint64, error) {
 	if err != nil {
 		return 0, wrap(err)
 	}
-	for line := range strings.Lines(string(data)) {
+	for _, line := range strings.Split(string(data), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && f[0] == "usage_usec" {
 			return strconv.ParseUint(f[1], 10, 64)
 		}

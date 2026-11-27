@@ -54,7 +54,7 @@ func ReadStat(path string) (CPUStat, error) {
 	}
 	var st CPUStat
 	found := false
-	for line := range strings.Lines(string(data)) {
+	for _, line := range strings.Split(string(data), "\n") {
 		rest, ok := strings.CutPrefix(line, "cpu")
 		switch {
 		case !ok || rest == "":
@@ -85,7 +85,7 @@ func ReadMeminfo(path string) (Meminfo, error) {
 	}
 	var m Meminfo
 	found := 0
-	for line := range strings.Lines(string(data)) {
+	for _, line := range strings.Split(string(data), "\n") {
 		name, rest, _ := strings.Cut(line, ":")
 		var dst *uint64
 		switch name {
@@ -116,7 +116,7 @@ func ReadNetDev(path string) ([]NetDev, error) {
 		return nil, err
 	}
 	var devs []NetDev
-	for line := range strings.Lines(string(data)) {
+	for _, line := range strings.Split(string(data), "\n") {
 		// 이름에 ':'가 들어갈 수 있어(eth0:1) 마지막 ':'에서 나눈다. 머리말 줄에는 ':'가 없다.
 		i := strings.LastIndex(line, ":")
 		if i < 0 {
@@ -163,7 +163,12 @@ func Node(hostProc, node string, excludePrefixes []string, tr *rate.Tracker, now
 		if reason != 0 {
 			miss(node, reason, "cpu_percent")
 		} else {
-			pct := min(max((1-idle/total)*100, 0), 100)
+			pct := (1 - idle/total) * 100
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
 			m.CpuPercent = &pct
 		}
 	}
@@ -174,7 +179,9 @@ func Node(hostProc, node string, excludePrefixes []string, tr *rate.Tracker, now
 	} else {
 		used := mem.TotalBytes - mem.AvailableBytes
 		pct := float64(used) / float64(mem.TotalBytes) * 100
-		m.MemoryBytes, m.MemoryTotalBytes, m.MemoryPercent = &used, &mem.TotalBytes, &pct
+		m.MemoryBytes = &used
+		m.MemoryTotalBytes = &mem.TotalBytes
+		m.MemoryPercent = &pct
 	}
 
 	devs, err := ReadNetDev(filepath.Join(hostProc, "1/net/dev"))
@@ -190,20 +197,30 @@ func Node(hostProc, node string, excludePrefixes []string, tr *rate.Tracker, now
 		}
 		return &v
 	}
-devices:
 	for _, d := range devs {
-		for _, p := range excludePrefixes {
-			if strings.HasPrefix(d.Iface, p) {
-				continue devices
-			}
+		if hasAnyPrefix(d.Iface, excludePrefixes) {
+			continue
 		}
 		m.Network = append(m.Network, &pb.InterfaceMetrics{
-			Iface:   d.Iface,
-			RxBytes: &d.RxBytes, TxBytes: &d.TxBytes,
-			RxBps: bps(d.Iface, "rx", d.RxBytes), TxBps: bps(d.Iface, "tx", d.TxBytes),
-			RxErrors: &d.RxErrors, TxErrors: &d.TxErrors,
-			RxDrops: &d.RxDrops, TxDrops: &d.TxDrops,
+			Iface:    d.Iface,
+			RxBytes:  &d.RxBytes,
+			TxBytes:  &d.TxBytes,
+			RxBps:    bps(d.Iface, "rx", d.RxBytes),
+			TxBps:    bps(d.Iface, "tx", d.TxBytes),
+			RxErrors: &d.RxErrors,
+			TxErrors: &d.TxErrors,
+			RxDrops:  &d.RxDrops,
+			TxDrops:  &d.TxDrops,
 		})
 	}
 	return m, missing, errors.Join(errs...)
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
 }

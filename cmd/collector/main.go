@@ -91,28 +91,23 @@ func serve(ctx context.Context, cfg config.CollectorConfig, lis net.Listener, no
 		retInterval = retentionInterval
 	}
 
-	// 1. SQLite 저장소 열기
 	st, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return err
 	}
 
-	// 2. 시작 시 보존 기간이 지난 만료 데이터를 1회 삭제한다(실패해도 경고만 남기고 계속 실행).
+	// 시작 시 만료 데이터를 1회 정리한다(실패해도 경고만 남기고 계속 실행).
 	if err := st.DeleteExpired(ctx, now().UTC().Add(-cfg.Retention)); err != nil {
 		slog.Warn("startup retention cleanup failed", "err", err)
 	}
 
-	// 3. gRPC 서버 및 Health 서버 생성
 	gs, hs := newGRPCServer(st, now)
 
-	// 4. 1분 주기로 만료 데이터를 삭제하는 백그라운드 고루틴(스레드와 유사) 시작.
-	// retCtx로 중단 신호를 보내고, retWG(참조 카운터)로 고루틴이 완전히 끝날 때까지 기다린다.
+	// 보존 기간이 지난 데이터를 주기적으로 삭제하는 백그라운드 루프.
 	retCtx, stopRet := context.WithCancel(context.Background())
 	defer stopRet()
 	var retWG sync.WaitGroup
-	retWG.Add(1)
-	go func() {
-		defer retWG.Done()
+	retWG.Go(func() {
 		ticker := time.NewTicker(retInterval)
 		defer ticker.Stop()
 		for {
@@ -125,24 +120,20 @@ func serve(ctx context.Context, cfg config.CollectorConfig, lis net.Listener, no
 				}
 			}
 		}
-	}()
+	})
 
-	// 5. gRPC 서버를 별도 고루틴에서 실행한다.
-	// gs.Serve는 종료될 때까지 블로킹되므로, 반환된 error를 serveErr 채널(버퍼 1)로 메인 흐름에 전달한다.
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- gs.Serve(lis)
 	}()
 
-	// 외부 종료 신호(ctx.Done)와 gRPC 서버 조기 종료(serveErr) 중 먼저 발생한 이벤트를 기다린다.
 	var serveResult error
 	select {
 	case <-ctx.Done():
-		// 6. 종료 순서: health NOT_SERVING → GracefulStop(최대 5초 대기 후 Stop) → 보존 루프 종료 대기 → DB 닫기
+		// 종료 순서: health NOT_SERVING → GracefulStop(최대 5초 대기 후 Stop) → 보존 루프 종료 → DB 닫기
 		slog.Info("collector stopping")
 		hs.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 
-		// GracefulStop도 블로킹 함수이므로 고루틴으로 실행하고, 완료되면 stopped 채널을 닫아 알린다.
 		stopped := make(chan struct{})
 		go func() {
 			gs.GracefulStop()
@@ -151,13 +142,11 @@ func serve(ctx context.Context, cfg config.CollectorConfig, lis net.Listener, no
 		select {
 		case <-stopped:
 		case <-time.After(stopTimeout):
-			// 5초 안에 기존 RPC가 끝나지 않으면 즉시 강제 종료한 뒤 고루틴 정리를 마저 기다린다.
 			gs.Stop()
 			<-stopped
 		}
 		serveResult = <-serveErr
 	case serveResult = <-serveErr:
-		// 종료 신호 전에 gs.Serve가 오류 등으로 먼저 반환된 경우
 	}
 
 	stopRet()

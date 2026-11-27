@@ -119,13 +119,15 @@ func Check(ctx context.Context, t Target) *pb.Probe {
 	switch t.Protocol {
 	case pb.ProbeProtocol_PROBE_PROTOCOL_TCP:
 		conn, err := dial(ctx, t.Address)
-		p.Result, ms = classify(err), msSince(start)
+		p.Result = classify(err)
+		ms = msSince(start)
 		if err == nil {
 			_ = conn.Close()
 		}
 	case pb.ProbeProtocol_PROBE_PROTOCOL_HTTP:
 		resp, err := httpGet(ctx, t)
-		p.Result, ms = classify(err), msSince(start)
+		p.Result = classify(err)
+		ms = msSince(start)
 		if err == nil {
 			_ = resp.Body.Close()
 			code := uint32(resp.StatusCode)
@@ -136,7 +138,8 @@ func Check(ctx context.Context, t Target) *pb.Probe {
 		}
 	case pb.ProbeProtocol_PROBE_PROTOCOL_GRPC:
 		tcp, rpc, total := grpcHealth(ctx, t.Address, t.Service)
-		p.Result, ms = tcp.Result, total
+		p.Result = tcp.Result
+		ms = total
 		if rpc != nil {
 			p.Result = rpc.Result
 		}

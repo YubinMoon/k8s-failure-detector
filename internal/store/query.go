@@ -175,7 +175,6 @@ func queryInterfaces(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query interfaces: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query interfaces: %w", err)
 	}
@@ -228,7 +227,6 @@ func queryPods(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*det
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query pods: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query pods: %w", err)
 	}
@@ -275,7 +273,6 @@ func queryContainers(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query containers: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query containers: %w", err)
 	}
@@ -326,7 +323,6 @@ func queryProbes(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*d
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query probes: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query probes: %w", err)
 	}
@@ -375,7 +371,6 @@ func queryNodeProbes(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query node_probes: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query node_probes: %w", err)
 	}
@@ -414,7 +409,6 @@ func queryMissing(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query missing: %w", err)
 	}
-	// 연결을 1개만 쓰므로 다음 표를 조회하기 전에 rows를 먼저 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query missing: %w", err)
 	}
@@ -456,7 +450,6 @@ func queryHeartbeats(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("query heartbeats: %w", err)
 	}
-	// 연결을 1개만 쓰므로 트랜잭션을 마치기 전에 rows를 닫는다.
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("query heartbeats: %w", err)
 	}

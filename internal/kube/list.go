@@ -48,7 +48,10 @@ func sorted(items []corev1.Pod) []*corev1.Pod {
 		pods = append(pods, &items[i])
 	}
 	slices.SortFunc(pods, func(a, b *corev1.Pod) int {
-		return cmp.Or(cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+		if a.Namespace != b.Namespace {
+			return cmp.Compare(a.Namespace, b.Namespace)
+		}
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return pods
 }

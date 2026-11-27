@@ -31,7 +31,6 @@ type Server struct {
 }
 
 // 컴파일 시점에 Server가 두 gRPC 인터페이스 메서드를 모두 구현했는지 검사한다.
-// (*Server)(nil)은 실제 메모리를 할당하지 않는 nil 포인터 타입 변환이다.
 var (
 	_ pb.CollectorServer    = (*Server)(nil)
 	_ detpb.CollectorServer = (*Server)(nil)
