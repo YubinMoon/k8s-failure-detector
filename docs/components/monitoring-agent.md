@@ -41,30 +41,28 @@ Agent는 Go로 작성한 프로그램 하나입니다. 진입점 `cmd/agent`가 
 - **`internal/procfs`**: `/proc/stat`, `/proc/meminfo`, `/proc/<PID>/net/dev`를 읽어 노드 메트릭과 Pod 네트워크 값을 만듭니다.
 - **`internal/cgroup`**: cgroup v2 트리에서 Pod·컨테이너 디렉터리를 찾고 `cpu.stat`, `memory.current`, `cgroup.procs`를 읽습니다.
 - **`internal/rate`**: 누적 카운터를 초당 변화량으로 바꿉니다. 첫 샘플이거나 카운터가 줄어들면 값 대신 사유를 돌려줍니다.
-- **`internal/kube`**: Kubernetes API에서 자기 노드의 Pod와 Agent Pod 목록을 구독(informer)하고, Pod에서 서비스 이름·워크로드·컨테이너 목록을 뽑습니다.
+- **`internal/kube`**: 수집 주기마다 Kubernetes API에서 자기 노드의 Pod와 Agent Pod 목록을 가져오고(List), Pod에서 서비스 이름·워크로드·컨테이너 목록을 뽑습니다.
 - **`internal/probe`**: readinessProbe로 헬스체크 방식을 고르고, 헬스체크와 노드 사이 측정을 한 번씩 실행해 결과를 분류합니다.
-- **`internal/transport`**: 보고를 큐에 보관해 Collector로 보내고, Heartbeat를 보냅니다.
-- **`internal/server`**: HTTP 서버(`/healthz`, `/debug/sources`)와 gRPC health 서버를 만듭니다.
+- **`internal/transport`**: 보고를 큐에 보관해 Collector로 보내고(수집 루프가 부름), Heartbeat를 보냅니다(별도 고루틴).
 - **`proto/agent`**: Agent와 Collector의 데이터 계약(`collector.proto`)과 `protoc`로 만든 Go 코드입니다.
 
 ### 시작과 종료
 
 1. 설정을 읽고 검증합니다. 잘못된 값이 있으면 바로 종료합니다.
-2. HTTP 서버와 gRPC health 서버를 엽니다.
-3. Kubernetes API 구독과 Collector 연결을 만들고, 보고 전송과 Heartbeat를 시작합니다.
-4. Kubernetes API의 첫 동기화를 기다립니다. 제한 시간 안에 끝나지 않아도 멈추지 않고 다음 단계로 넘어갑니다.
-5. 수집 주기마다 보고 1건을 만들어 전송 큐에 넣습니다.
-6. 종료 신호를 받으면 gRPC health를 `NOT_SERVING`으로 바꾸고, 진행 중인 수집을 마친 뒤 남은 보고를 한 번 더 보내고, 서버와 Collector 연결을 닫습니다. 서버 종료는 2초까지만 기다립니다.
+2. gRPC health 서버를 엽니다.
+3. Kubernetes API 클라이언트와 Collector 연결을 만듭니다.
+4. 수집 루프와 Heartbeat 루프를 각각 고루틴으로 시작합니다. 수집 루프는 수집 주기마다 보고 1건을 만들어 큐에 넣고 바로 보냅니다.
+5. 종료 신호를 받으면 gRPC health를 `NOT_SERVING`으로 바꿉니다. 수집 루프가 지금 주기의 수집과 전송을 마치고 Heartbeat 루프가 멈추기를 기다린 뒤, gRPC 서버와 Collector 연결을 닫습니다.
 
 ### 한 주기의 수집
 
 리소스 수집, 헬스체크, 노드 사이 측정을 한 주기(기본 5s)로 함께 실행합니다. 그래서 보고 하나에 같은 주기의 리소스 값과 측정 결과가 담깁니다.
 
-1. Kubernetes API 구독에서 자기 노드의 Pod 목록과 Agent Pod 목록을 가져옵니다. 첫 동기화 전인 목록은 비우고 `missing`에 `kubernetes_api` 사유를 남깁니다.
+1. Kubernetes API에 자기 노드의 Pod 목록과 Agent Pod 목록을 묻습니다(두 호출을 합쳐 2s까지). 가져오지 못한 목록은 비우고 `missing`에 `kubernetes_api` 사유를 남깁니다.
 2. Pod마다 헬스체크를, 다른 노드의 Agent마다 노드 사이 측정을 동시에 시작합니다. 각 측정에는 제한 시간(기본 2s)을 겁니다.
 3. 측정이 도는 동안 노드 메트릭(`/proc`)과 Pod·컨테이너 메트릭(cgroup, Pod 네트워크)을 읽습니다.
-4. 모든 측정이 끝나면 결과를 보고 1건으로 묶습니다.
-5. 출처(`procfs`, `cgroup`, `pod_netns`, `kubernetes_api`)마다 읽기 성공 여부를 기록해 `/debug/sources`로 보여 줍니다.
+4. 모든 측정이 끝나면 결과를 보고 1건으로 묶어 큐에 넣고, 큐에 쌓인 보고를 Collector로 보냅니다(6절).
+5. Kubernetes API, `/proc`, cgroup 탐색이 실패하면 `missing`과 함께 로그에도 남깁니다.
 
 ## 3. 수집 항목
 
@@ -125,7 +123,7 @@ Agent Pod
 ### 4.2 "이 노드의 Pod" 찾기
 
 1. Kubernetes Downward API로 Agent가 떠 있는 노드 이름(`spec.nodeName`)을 환경 변수로 받습니다.
-2. Kubernetes API에서 `spec.nodeName=<자기 노드>` 조건으로 Pod 목록을 구독(informer)합니다. 다른 노드의 Agent Pod 목록도 라벨(`AGENT_SELECTOR`)로 따로 구독합니다(5절).
+2. 수집 주기마다 Kubernetes API에서 `spec.nodeName=<자기 노드>` 조건으로 Pod 목록을 가져옵니다(List). 다른 노드의 Agent Pod 목록도 라벨(`AGENT_SELECTOR`)로 따로 가져옵니다(5절).
 3. 각 Pod에서 다음 정보를 얻어 커널 데이터와 연결합니다.
    - **Pod UID** → cgroup에서 Pod 디렉터리를 찾는 열쇠. etcd, kube-apiserver 같은 static Pod는 cgroup 디렉터리 이름에 Pod UID 대신 `kubernetes.io/config.mirror` 주석 값이 들어가므로 이 값을 씁니다.
    - **컨테이너 ID** (`containerd://<id>`) → 컨테이너 디렉터리를 찾는 열쇠. init 컨테이너는 넣지 않습니다.
@@ -233,7 +231,7 @@ TCP 연결 응답은 커널이 처리하므로 앱이 멈춰 있어도 TCP Probe
 
 ### Heartbeat
 
-일정 주기(기본 5s)로 Agent ID, 노드, 순번(`seq`), 시작 시각, 누적 전송 실패 수, 버린 보고 수를 보냅니다. 시작하자마자 한 번 보내고, 메트릭과는 **별도 gRPC 호출**로 보내 메트릭 처리가 늦어져도 Heartbeat가 밀리지 않게 합니다.
+일정 주기(기본 5s)로 Agent ID, 노드, 순번(`seq`), 시작 시각, 누적 전송 실패 수, 버린 보고 수를 보냅니다. 시작하자마자 한 번 보내고, 메트릭과는 **별도 gRPC 호출**로 수집 루프와 따로 도는 고루틴에서 보내 수집이나 보고 전송이 늦어져도 Heartbeat가 밀리지 않게 합니다.
 
 - **재시도 없음**: 실패한 Heartbeat는 다시 보내지 않고, `seq`는 성공 여부와 관계없이 1씩 늘립니다. 그래서 Collector가 처음 받은 `seq`가 0이 아닐 수 있습니다.
 - **재시작 구분**: Agent가 재시작하면 `seq`가 0부터 다시 시작하고 시작 시각(`started_at`)이 바뀝니다. 받는 쪽은 `started_at`이 바뀐 것으로 "재시작"을, Heartbeat가 끊긴 것으로 "연락 두절"을 구분합니다.
@@ -242,15 +240,14 @@ TCP 연결 응답은 커널이 처리하므로 앱이 멈춰 있어도 TCP Probe
 ### 전송
 
 - 보고는 먼저 **크기가 정해진 큐**(기본 120건)에 넣습니다. 큐가 가득 차면 오래된 보고부터 버리고, 버린 수를 Heartbeat에 기록합니다.
-- 전송 주기(기본 5s)마다 큐 앞에서부터 최대 20건씩 묶어 gRPC로 Collector에 보내고, 큐에 보고가 남아 있으면 이어서 보냅니다. 묶음 하나를 보내고 성공 여부를 응답으로 받는 단순 호출(unary RPC)을 씁니다. 메시지 형식은 Agent와 Collector가 함께 쓰는 protobuf 정의(`.proto`)로 정합니다.
-- 전송에 실패하면 묶음을 큐에 둔 채 재시도 간격을 두 배씩 늘려(최대 30s) 다시 보냅니다.
+- 수집 루프가 보고를 큐에 넣은 뒤 바로, 큐 앞에서부터 최대 20건씩 묶어 gRPC로 Collector에 보냅니다. 큐가 빌 때까지 이어서 보냅니다. 묶음 하나를 보내고 성공 여부를 응답으로 받는 단순 호출(unary RPC)을 씁니다. 메시지 형식은 Agent와 Collector가 함께 쓰는 protobuf 정의(`.proto`)로 정합니다.
+- 전송에 실패하면 묶음을 큐에 둔 채 그 주기의 전송을 멈추고, 다음 수집 주기에 다시 보냅니다. 재시도 간격을 따로 늘리지는 않습니다.
 - Collector에 연결할 수 없거나(`UNAVAILABLE`) 제한 시간(기본 3s)을 넘긴(`DEADLINE_EXCEEDED`) 경우에만 재시도합니다. 형식 오류처럼 다시 보내도 실패할 오류는 재시도하지 않고 버린 수에 더합니다.
 - 제한 시간 초과도 재시도하므로, Collector가 이미 저장했지만 응답만 늦었던 묶음이 다시 갈 수 있습니다. Collector는 (`agent_id`, `seq`, `observed_at`)으로 중복을 거릅니다. `agent_id`는 Pod 이름이고 컨테이너만 재시작하면 `seq`가 0부터 다시 시작하므로, `seq`만으로는 보고를 구분할 수 없습니다.
-- 종료 신호를 받으면 진행 중인 수집을 마친 뒤 남은 보고를 한 번 더 보냅니다.
+- 종료 신호를 받으면 지금 주기의 수집과 전송을 마친 뒤 끝냅니다.
 - 연결 유지(keepalive)를 위해 10초마다 연결 확인을 보내고, 3초 안에 응답이 없으면 연결을 끊습니다. Collector는 이 확인을 5초 간격까지, 진행 중인 호출이 없을 때도 허용합니다.
 - protobuf는 값이 없는 숫자 필드를 0으로 읽습니다. 그래서 측정값 필드는 값의 유무를 구분할 수 있게(`optional`) 정의하고, 값이 없을 때는 사유를 함께 보냅니다.
-- Probe와 Collector 호출에는 제한 시간을 둡니다. Kubernetes API는 시작할 때 첫 동기화를 기다리는 시간(기본 10s)만 제한합니다. 그 뒤 끊긴 연결은 watch가 스스로 다시 연결하며, 요청마다 제한 시간을 두지는 않습니다.
-- Heartbeat와 보고 전송은 Kubernetes API 첫 동기화를 기다리지 않고 먼저 시작합니다. 동기화 전의 보고는 Pod 관련 목록을 비우고 `missing`에 `kubernetes_api` 사유를 남깁니다.
+- 모든 외부 호출(Kubernetes API, Probe, Collector)에 제한 시간을 둡니다.
 - 시각은 UTC로 기록하고, 전송률 계산에는 시스템 시계 변경의 영향을 받지 않는 단조 시계를 씁니다.
 
 ### 데이터 구성
@@ -365,18 +362,17 @@ Heartbeat:
 설정은 모두 환경 변수로 받고, 시작할 때 검증해 잘못된 값이 있으면 종료합니다. 괄호 안은 기본값입니다.
 
 - **필수(기본값 없음)**: `NODE_NAME`, `POD_NAME`, `POD_NAMESPACE`, `COLLECTOR_ADDR`(`host:port`)
-- **주기·제한 시간**: `COLLECT_INTERVAL`(5s), `PROBE_TIMEOUT`(2s), `HEARTBEAT_INTERVAL`(5s), `SEND_INTERVAL`(5s), `COLLECTOR_TIMEOUT`(3s), `SEND_BACKOFF_MAX`(30s), `K8S_SYNC_TIMEOUT`(10s)
-- **전송 큐**: `QUEUE_CAPACITY`(120), `BATCH_MAX_REPORTS`(20)
+- **주기·제한 시간**: `COLLECT_INTERVAL`(5s), `PROBE_TIMEOUT`(2s), `HEARTBEAT_INTERVAL`(5s), `COLLECTOR_TIMEOUT`(3s)
+- **전송 큐**: `QUEUE_CAPACITY`(120). 한 묶음의 크기(20건)는 설정이 아니라 코드에 정한 값입니다.
 - **대상 구분**: `SERVICE_LABEL`(`app`), `AGENT_SELECTOR`(`app.kubernetes.io/name=monitoring-agent`), `NODE_IFACE_EXCLUDE`(`lo,veth`)
-- **포트·경로**: `HTTP_PORT`(8080), `GRPC_PORT`(9090), `HOST_PROC`(`/host/proc`), `HOST_CGROUP`(`/host/sys/fs/cgroup`)
-- **값 검사**: 주기는 1s~5m입니다. `PROBE_TIMEOUT`은 `COLLECT_INTERVAL`보다, `COLLECTOR_TIMEOUT`은 `SEND_INTERVAL`·`HEARTBEAT_INTERVAL`보다 짧아야 합니다. 두 포트는 서로 달라야 하고, 경로는 절대 경로여야 합니다.
+- **포트·경로**: `GRPC_PORT`(9090), `HOST_PROC`(`/host/proc`), `HOST_CGROUP`(`/host/sys/fs/cgroup`)
+- **값 검사**: 주기는 1s~5m입니다. `PROBE_TIMEOUT`은 `COLLECT_INTERVAL`보다, `COLLECTOR_TIMEOUT`은 `COLLECT_INTERVAL`·`HEARTBEAT_INTERVAL`보다 짧아야 합니다. 보고를 수집 루프 안에서 보내기 때문입니다. 경로는 절대 경로여야 합니다.
 - **`NODE_IFACE_EXCLUDE`**: 빈 값이면 기본값 `lo,veth`를 씁니다. 아무것도 빼지 않으려면 `,`를 줍니다.
 
 ### 포트와 상태 확인
 
-- **HTTP 8080**: 상태 확인(`/healthz`)과 진단(`/debug/sources`)을 받습니다. `/debug/sources`는 출처별 마지막 읽기 결과(`ok`, `last_success`, `last_error`, `last_error_at`)를 보여 줍니다.
-- **gRPC 9090**: 다른 Agent의 노드 사이 측정(gRPC health)을 받습니다. Agent가 종료 신호를 받으면 health 상태를 먼저 `NOT_SERVING`으로 바꿉니다.
-- **`kubernetes_api` 항목**: `/debug/sources`의 `kubernetes_api`는 첫 동기화가 끝났는지를 뜻합니다. 그 뒤의 연결 오류는 `last_error_at`으로 확인합니다.
+- **gRPC 9090**: 포트는 이것 하나입니다. gRPC health(`grpc.health.v1.Health`)만 받으며, 다른 Agent의 노드 사이 측정이 이 포트로 옵니다. Agent가 종료 신호를 받으면 health 상태를 먼저 `NOT_SERVING`으로 바꿉니다.
+- **출처별 읽기 실패**: 따로 진단 화면을 두지 않습니다. 보고의 `missing`(출처·대상·사유)과 Agent 로그로 확인합니다.
 
 ### 배포 구성
 
@@ -389,7 +385,8 @@ Heartbeat:
 - **프로세스 가시성**: `hostPID: true` (Pod 네트워크 통계 읽기용)
 - **네트워크**: Pod 네트워크 사용 (Collector Service, Pod IP, 다른 노드 Agent에 접근)
 - **권한**: root로 실행하되 privileged는 쓰지 않습니다. capability는 모두 제거한 뒤 실제로 필요한 것만 추가합니다.
-- **Kubernetes 권한**: ServiceAccount + ClusterRole (`pods`: get, list, watch)
+- **Kubernetes 권한**: ServiceAccount + ClusterRole (`pods`: list)
+- **상태 확인**: Kubernetes의 gRPC probe로 9090의 gRPC health를 확인합니다(liveness·readiness).
 - **설정**: ConfigMap으로 위 환경 변수를 넣습니다. 노드 이름(`NODE_NAME`)은 Downward API로 받습니다.
 
 ## 8. 테스트
@@ -411,8 +408,10 @@ Heartbeat:
 - **전송률 계산**: 첫 샘플, 카운터 감소, 경과 시간 0
 - **Probe 분류**: 테스트 HTTP·gRPC health 서버로 정상·오류 응답, `NOT_SERVING`, 닫힌 포트, 응답 지연에 의한 timeout
 - **Probe 방식 선택**: readinessProbe 정의(gRPC, HTTP, TCP)별 선택, 정의가 없을 때 TCP, 포트가 없을 때 제외
+- **Pod 목록 조회**: 가짜 Kubernetes API로 자기 노드 조건(`spec.nodeName`)과 Agent 라벨 조건, namespace/이름 순 정렬, API 실패 시 그 주기 보고의 `missing`에 `kubernetes_api` 남김
 - **다른 Agent 목록**: 자기 노드 제외, Pod 재생성 시 주소 교체, 교체 중 같은 노드에 Agent가 둘일 때 하나만 사용
-- **전송 큐**: 테스트용 gRPC 서버로 Collector 연결 불가·응답 지연 시 보관·재시도, 형식 오류 시 재시도하지 않음, 큐 초과 시 오래된 데이터 버림
+- **전송 큐**: 테스트용 gRPC 서버로 Collector 연결 불가·응답 지연 시 큐에 두고 다음 주기에 재전송, 형식 오류 시 묶음을 버리고 다음 묶음 전송, 한 묶음 최대 20건, 큐 초과 시 오래된 데이터 버림
+- **Heartbeat**: 실패해도 다시 보내지 않고 순번을 늘림, 보고 전송 실패와 버린 수가 Heartbeat에 실림
 - **메시지 변환**: 값이 없는 필드와 0이 구분되어 전달됨
 - **설정 검증**: 음수 주기, 주기보다 긴 제한 시간 등 잘못된 값 거부
 
@@ -472,6 +471,5 @@ VM들이 같은 물리 서버에 놓일 수 있어 물리 서버 장애는 재�
 - **Agent 자체 부하**: Agent의 부하가 측정값에 영향을 줄 수 있으므로 Agent 자신의 사용량을 함께 보고합니다.
 - **hostNetwork Pod**: kube-proxy, CNI, control-plane static Pod는 헬스체크가 없습니다.
 - **종료 중인 Pod**: 삭제가 시작된 Pod도 phase가 Running이라 헬스체크를 계속 보냅니다. 이때 나오는 실패는 일반 실패와 구분되지 않으며, 보고에 종료 중 표시가 없습니다. 처리는 Detection Engine에서 정합니다.
-- **Kubernetes API 단절**: 첫 동기화 뒤 API 연결이 끊기면 마지막으로 받은 Pod 목록으로 계속 보고하며, `missing`을 남기지 않습니다.
 - **노드 인터페이스 제외 기본값**: `lo,veth`는 kind(kindnet) 기준입니다. flannel, calico, cilium 같은 다른 CNI에서는 `cni0`, `cali`, `cilium_` 같은 접두어를 더해야 Pod 트래픽이 노드 네트워크에 이중으로 집계되지 않습니다.
-- **버린 보고 수**: 큐가 가득 찬 상태에서 전송 중이던 보고가 버린 것으로 세어진 뒤 전송에 성공하면, 복구 직후 `dropped_reports`가 1~2건 많게 셀 수 있습니다.
+- **Collector·API 장애 중 보고 간격**: 보고를 수집 루프 안에서 보내므로, Collector가 응답하지 않으면 주기마다 제한 시간(기본 3s)만큼 기다립니다. Kubernetes API가 느리면 그 주기의 수집이 최대 2초 늦어집니다. 이때 보고 간격이 벌어질 수 있습니다. Heartbeat는 따로 돌아 영향을 받지 않습니다.
