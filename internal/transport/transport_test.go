@@ -74,12 +74,9 @@ func (f *fake) snapshot() (attempts, accepted [][]uint64, hbs []*pb.Heartbeat) {
 
 func testConfig() config.Config {
 	return config.Config{
-		SendInterval:      5 * time.Millisecond,
 		HeartbeatInterval: 5 * time.Millisecond,
 		CollectorTimeout:  time.Second,
-		SendBackoffMax:    20 * time.Millisecond,
 		QueueCapacity:     100,
-		BatchMaxReports:   20,
 	}
 }
 
@@ -107,9 +104,16 @@ func enqueue(s *Sender, n int) {
 }
 
 func counters(s *Sender) (failures, dropped uint64, queued int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failures, s.dropped, len(s.queue)
+	return s.failures.Load(), s.dropped.Load(), len(s.queue)
+}
+
+// seqs는 from 이상 to 미만의 순번 목록이다.
+func seqs(from, to uint64) []uint64 {
+	var out []uint64
+	for i := from; i < to; i++ {
+		out = append(out, i)
+	}
+	return out
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
@@ -123,40 +127,44 @@ func eventually(t *testing.T, what string, cond func() bool) {
 }
 
 // run은 fn을 고루틴으로 돌리고, 테스트가 끝날 때 멈추고 기다린다.
-func run(t *testing.T, fn func(context.Context)) (cancel func(), done <-chan struct{}) {
+func run(t *testing.T, fn func(context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan struct{})
-	go func() { fn(ctx); close(ch) }()
-	t.Cleanup(func() { cancel(); <-ch })
-	return cancel, ch
+	done := make(chan struct{})
+	go func() { fn(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
 }
 
-func TestRun(t *testing.T) {
-	failFirst := func(n int, c codes.Code) func(context.Context, int) error {
-		return func(_ context.Context, call int) error {
-			if call < n {
-				return status.Error(c, "injected")
-			}
-			return nil
+func failFirst(n int, c codes.Code) func(context.Context, int) error {
+	return func(_ context.Context, call int) error {
+		if call < n {
+			return status.Error(c, "injected")
 		}
+		return nil
 	}
+}
+
+// Flush 한 번은 수집 주기 한 번의 전송이다.
+func TestFlush(t *testing.T) {
 	tests := []struct {
 		name         string
-		batchMax     int
 		timeout      time.Duration
 		enqueue      int
+		flushes      int
 		report       func(context.Context, int) error
-		wantAccepted [][]uint64
 		wantAttempts [][]uint64
+		wantAccepted [][]uint64
 		wantFailures uint64
 		wantDropped  uint64
+		wantQueued   int
 	}{
-		{name: "정상", batchMax: 20, enqueue: 3,
-			wantAccepted: [][]uint64{{0, 1, 2}}, wantAttempts: [][]uint64{{0, 1, 2}}},
-		{name: "Unavailable이면 같은 순번을 다시 보냄", batchMax: 20, enqueue: 3, report: failFirst(2, codes.Unavailable),
-			wantAccepted: [][]uint64{{0, 1, 2}}, wantAttempts: [][]uint64{{0, 1, 2}, {0, 1, 2}, {0, 1, 2}}, wantFailures: 2},
-		{name: "응답이 제한 시간보다 늦으면 다시 보냄", batchMax: 20, timeout: 50 * time.Millisecond, enqueue: 2,
+		{name: "정상", enqueue: 3, flushes: 1,
+			wantAttempts: [][]uint64{{0, 1, 2}}, wantAccepted: [][]uint64{{0, 1, 2}}},
+		{name: "Unavailable이면 그 주기에는 멈추고 큐에 남김", enqueue: 3, flushes: 1, report: failFirst(1, codes.Unavailable),
+			wantAttempts: [][]uint64{{0, 1, 2}}, wantFailures: 1, wantQueued: 3},
+		{name: "Unavailable이면 다음 주기에 같은 순번을 다시 보냄", enqueue: 3, flushes: 3, report: failFirst(2, codes.Unavailable),
+			wantAttempts: [][]uint64{{0, 1, 2}, {0, 1, 2}, {0, 1, 2}}, wantAccepted: [][]uint64{{0, 1, 2}}, wantFailures: 2},
+		{name: "응답이 제한 시간보다 늦으면 다음 주기에 다시 보냄", timeout: 50 * time.Millisecond, enqueue: 2, flushes: 2,
 			report: func(ctx context.Context, call int) error {
 				if call == 0 {
 					<-ctx.Done() // 클라이언트 제한 시간이 지날 때까지 응답하지 않는다
@@ -164,34 +172,37 @@ func TestRun(t *testing.T) {
 				}
 				return nil
 			},
-			wantAccepted: [][]uint64{{0, 1}}, wantAttempts: [][]uint64{{0, 1}, {0, 1}}, wantFailures: 1},
-		{name: "InvalidArgument 묶음은 버리고 다음으로 넘어감", batchMax: 2, enqueue: 3, report: failFirst(1, codes.InvalidArgument),
-			wantAccepted: [][]uint64{{2}}, wantAttempts: [][]uint64{{0, 1}, {2}}, wantFailures: 1, wantDropped: 2},
-		{name: "묶음 상한을 넘지 않고 이어서 보냄", batchMax: 2, enqueue: 5,
-			wantAccepted: [][]uint64{{0, 1}, {2, 3}, {4}}, wantAttempts: [][]uint64{{0, 1}, {2, 3}, {4}}},
+			wantAttempts: [][]uint64{{0, 1}, {0, 1}}, wantAccepted: [][]uint64{{0, 1}}, wantFailures: 1},
+		{name: "InvalidArgument 묶음은 버리고 같은 주기에 다음 묶음을 보냄", enqueue: 25, flushes: 1, report: failFirst(1, codes.InvalidArgument),
+			wantAttempts: [][]uint64{seqs(0, 20), seqs(20, 25)}, wantAccepted: [][]uint64{seqs(20, 25)}, wantFailures: 1, wantDropped: 20},
+		{name: "한 묶음은 최대 20건이고 큐가 빌 때까지 이어서 보냄", enqueue: 45, flushes: 1,
+			wantAttempts: [][]uint64{seqs(0, 20), seqs(20, 40), seqs(40, 45)}, wantAccepted: [][]uint64{seqs(0, 20), seqs(20, 40), seqs(40, 45)}},
+		{name: "큐가 비어 있으면 보내지 않음", enqueue: 0, flushes: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
-			cfg.BatchMaxReports = tc.batchMax
 			if tc.timeout > 0 {
 				cfg.CollectorTimeout = tc.timeout
 			}
 			f := &fake{report: tc.report}
 			s := newSender(t, f, cfg)
 			enqueue(s, tc.enqueue)
-			run(t, s.Run)
-
-			eventually(t, "큐가 비워짐", func() bool { _, _, q := counters(s); return q == 0 })
-			attempts, accepted, _ := f.snapshot()
-			if !reflect.DeepEqual(accepted, tc.wantAccepted) {
-				t.Errorf("accepted = %v, want %v", accepted, tc.wantAccepted)
+			for range tc.flushes {
+				s.Flush()
 			}
+
+			attempts, accepted, _ := f.snapshot()
 			if !reflect.DeepEqual(attempts, tc.wantAttempts) {
 				t.Errorf("attempts = %v, want %v", attempts, tc.wantAttempts)
 			}
-			if failures, dropped, _ := counters(s); failures != tc.wantFailures || dropped != tc.wantDropped {
-				t.Errorf("failures, dropped = %d, %d, want %d, %d", failures, dropped, tc.wantFailures, tc.wantDropped)
+			if !reflect.DeepEqual(accepted, tc.wantAccepted) {
+				t.Errorf("accepted = %v, want %v", accepted, tc.wantAccepted)
+			}
+			failures, dropped, queued := counters(s)
+			if failures != tc.wantFailures || dropped != tc.wantDropped || queued != tc.wantQueued {
+				t.Errorf("failures, dropped, queued = %d, %d, %d, want %d, %d, %d",
+					failures, dropped, queued, tc.wantFailures, tc.wantDropped, tc.wantQueued)
 			}
 		})
 	}
@@ -209,72 +220,23 @@ func TestQueueOverflowDropsOldest(t *testing.T) {
 	cfg := testConfig()
 	cfg.QueueCapacity = 3
 	s := newSender(t, f, cfg)
-	run(t, s.Run)
 
-	enqueue(s, 5)
-	eventually(t, "전송 실패가 기록됨", func() bool { n, _, _ := counters(s); return n > 0 })
-	if _, dropped, queued := counters(s); dropped != 2 || queued != 3 {
-		t.Fatalf("dropped, queued = %d, %d, want 2, 3", dropped, queued)
+	// 수집 주기처럼 보고 하나를 넣고 바로 보낸다. Collector가 멈춰 있어 큐에 쌓인다.
+	for range 5 {
+		s.Enqueue(&pb.Report{})
+		s.Flush()
 	}
+	if failures, dropped, queued := counters(s); failures != 5 || dropped != 2 || queued != 3 {
+		t.Fatalf("failures, dropped, queued = %d, %d, %d, want 5, 2, 3", failures, dropped, queued)
+	}
+
 	down.Store(false)
-	eventually(t, "큐가 비워짐", func() bool { _, _, q := counters(s); return q == 0 })
+	s.Flush()
 	if _, accepted, _ := f.snapshot(); !reflect.DeepEqual(accepted, [][]uint64{{2, 3, 4}}) {
 		t.Errorf("accepted = %v, want [[2 3 4]]", accepted)
 	}
-	if _, dropped, _ := counters(s); dropped != 2 {
-		t.Errorf("dropped = %d, want 2", dropped)
-	}
-}
-
-// 전송 중인 묶음의 앞부분이 큐 넘침으로 버려져도, 성공 뒤 순번으로 지워 다시 보내거나 뒤 보고를 잃지 않는다.
-// Collector가 받은 seq 0이 버린 수에 1건 들어가는 현재 동작을 고정한다(1차 계획 6절).
-func TestOverflowDuringSend(t *testing.T) {
-	release := make(chan struct{})
-	f := &fake{report: func(ctx context.Context, call int) error {
-		if call > 0 {
-			return nil
-		}
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}}
-	cfg := testConfig()
-	cfg.QueueCapacity, cfg.BatchMaxReports = 3, 2
-	s := newSender(t, f, cfg)
-	enqueue(s, 3)
-	run(t, s.Run)
-
-	eventually(t, "첫 묶음이 전송 중", func() bool { attempts, _, _ := f.snapshot(); return len(attempts) == 1 })
-	enqueue(s, 1) // 큐가 가득 차 seq 0이 버려진다
-	if _, dropped, queued := counters(s); dropped != 1 || queued != 3 {
-		t.Fatalf("dropped, queued = %d, %d, want 1, 3", dropped, queued)
-	}
-	close(release)
-	eventually(t, "큐가 비워짐", func() bool { _, _, q := counters(s); return q == 0 })
-	if _, accepted, _ := f.snapshot(); !reflect.DeepEqual(accepted, [][]uint64{{0, 1}, {2, 3}}) {
-		t.Errorf("accepted = %v, want [[0 1] [2 3]]", accepted)
-	}
-	if failures, dropped, _ := counters(s); failures != 0 || dropped != 1 {
-		t.Errorf("failures, dropped = %d, %d, want 0, 1", failures, dropped)
-	}
-}
-
-func TestRunFlushesOnceOnCancel(t *testing.T) {
-	f := &fake{}
-	cfg := testConfig()
-	cfg.SendInterval = time.Hour // 주기 전송이 일어나지 않게 한다
-	cfg.SendBackoffMax = time.Hour
-	cfg.BatchMaxReports = 2
-	s := newSender(t, f, cfg)
-	cancel, done := run(t, s.Run)
-	enqueue(s, 3)
-	cancel()
-	<-done
-	if _, accepted, _ := f.snapshot(); !reflect.DeepEqual(accepted, [][]uint64{{0, 1}}) {
-		t.Errorf("accepted = %v, want [[0 1]] (한 묶음만)", accepted)
+	if _, dropped, queued := counters(s); dropped != 2 || queued != 0 {
+		t.Errorf("dropped, queued = %d, %d, want 2, 0", dropped, queued)
 	}
 }
 
@@ -304,6 +266,20 @@ func TestHeartbeat(t *testing.T) {
 		if age := time.Since(h.SentAt.AsTime()); age < 0 || age > time.Minute {
 			t.Errorf("hb[%d]: sent_at = %v (보낸 때의 시각이 아님)", i, h.SentAt.AsTime())
 		}
+	}
+}
+
+// 수집 루프의 보고 전송 실패도 별도 고루틴의 Heartbeat에 실린다.
+func TestHeartbeatCarriesReportFailures(t *testing.T) {
+	f := &fake{report: failFirst(1, codes.Unavailable)}
+	s := newSender(t, f, testConfig())
+	enqueue(s, 1)
+	s.Flush()
+	run(t, s.RunHeartbeat)
+
+	eventually(t, "Heartbeat 1건", func() bool { _, _, hbs := f.snapshot(); return len(hbs) >= 1 })
+	if _, _, hbs := f.snapshot(); hbs[0].SendFailures != 1 {
+		t.Errorf("send_failures = %d, want 1", hbs[0].SendFailures)
 	}
 }
 

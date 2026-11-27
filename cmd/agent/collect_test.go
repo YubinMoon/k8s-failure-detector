@@ -1,13 +1,21 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/YubinMoon/k8s-failure-detector/internal/cgroup"
+	"github.com/YubinMoon/k8s-failure-detector/internal/config"
 	"github.com/YubinMoon/k8s-failure-detector/internal/kube"
 	"github.com/YubinMoon/k8s-failure-detector/internal/rate"
 	pb "github.com/YubinMoon/k8s-failure-detector/proto/agent"
@@ -88,10 +96,7 @@ func TestPodMetricsRates(t *testing.T) {
 	tr := rate.NewTracker()
 	t0 := time.Now()
 
-	m, miss, cgErr, netErr := podMetrics(podInfo(ctrID, false), podDir, nil, hostProc, tr, t0)
-	if cgErr != nil || netErr != nil {
-		t.Fatalf("errs = %v, %v", cgErr, netErr)
-	}
+	m, miss := podMetrics(podInfo(ctrID, false), podDir, nil, hostProc, tr, t0)
 	if m.Namespace != "boutique" || m.Pod != "cart-1" || m.PodUid != "uid-1" || m.Service != "cart" ||
 		m.Workload != "Deployment/cart" || m.Phase != "Running" || !m.Ready || m.Restarts != 3 {
 		t.Errorf("API 필드 = %v", m)
@@ -114,7 +119,7 @@ func TestPodMetricsRates(t *testing.T) {
 	write(t, filepath.Join(ctr, "cpu.stat"), "user_usec 1\nusage_usec 6000000\n")
 	write(t, filepath.Join(ctr, "memory.current"), "0\n")
 	write(t, filepath.Join(hostProc, "42/net/dev"), netDev("eth0", 1500, 4500))
-	m, miss, _, _ = podMetrics(podInfo(ctrID, false), podDir, nil, hostProc, tr, t0.Add(5*time.Second))
+	m, miss = podMetrics(podInfo(ctrID, false), podDir, nil, hostProc, tr, t0.Add(5*time.Second))
 	c = m.Containers[0]
 	if c.CpuMillicores == nil || *c.CpuMillicores != 1000 {
 		t.Errorf("cpu_millicores = %v, want 1000", c.CpuMillicores)
@@ -136,7 +141,6 @@ func TestPodMetricsMissing(t *testing.T) {
 		iface       string
 		dirErr      error
 		wantNetwork bool
-		wantSrcErr  bool // cgErr·netErr가 있어야 하는가
 		want        map[string]pb.MissingReason
 	}{
 		{name: "컨테이너 디렉터리 없음", info: podInfo("ffff", false), iface: "eth0", wantNetwork: true, want: map[string]pb.MissingReason{
@@ -149,13 +153,13 @@ func TestPodMetricsMissing(t *testing.T) {
 		{name: "Pod 디렉터리 없음", info: podInfo(ctrID, false), iface: "eth0", dirErr: cgroup.ErrNotFound, want: map[string]pb.MissingReason{
 			cg + ctrID + " cpu_millicores": notFound, cg + ctrID + " memory_bytes": notFound, netns + "network": notFound,
 		}},
-		{name: "cgroup 탐색 실패", info: podInfo(ctrID, false), iface: "eth0", dirErr: os.ErrPermission, wantSrcErr: true, want: map[string]pb.MissingReason{
+		{name: "cgroup 탐색 실패", info: podInfo(ctrID, false), iface: "eth0", dirErr: os.ErrPermission, want: map[string]pb.MissingReason{
 			cg + ctrID + " cpu_millicores": readError, cg + ctrID + " memory_bytes": readError, netns + "network": readError,
 		}},
 		{name: "hostNetwork", info: podInfo(ctrID, true), iface: "eth0", want: map[string]pb.MissingReason{
 			cg + ctrID + " cpu_millicores": firstSample,
 		}},
-		{name: "eth0 없음", info: podInfo(ctrID, false), iface: "lo", wantSrcErr: true, want: map[string]pb.MissingReason{
+		{name: "eth0 없음", info: podInfo(ctrID, false), iface: "lo", want: map[string]pb.MissingReason{
 			cg + ctrID + " cpu_millicores": firstSample, netns + "network": readError,
 		}},
 	}
@@ -165,17 +169,72 @@ func TestPodMetricsMissing(t *testing.T) {
 			if tt.dirErr != nil {
 				podDir = ""
 			}
-			m, miss, cgErr, netErr := podMetrics(tt.info, podDir, tt.dirErr, hostProc, rate.NewTracker(), time.Now())
+			m, miss := podMetrics(tt.info, podDir, tt.dirErr, hostProc, rate.NewTracker(), time.Now())
 			equal(t, reasons(t, miss), tt.want)
 			if (m.Network != nil) != tt.wantNetwork {
 				t.Errorf("network = %v, want 있음=%v", m.Network, tt.wantNetwork)
-			}
-			if got := cgErr != nil || netErr != nil; got != tt.wantSrcErr {
-				t.Errorf("출처 오류 = %v, %v, want 있음=%v", cgErr, netErr, tt.wantSrcErr)
 			}
 			if len(m.Containers) != 1 || m.Containers[0].Name != "server" {
 				t.Errorf("containers = %v", m.Containers)
 			}
 		})
 	}
+}
+
+// testCollector는 빈 /proc·cgroup 디렉터리와 가짜 Kubernetes API로 수집기를 만든다.
+func testCollector(t *testing.T, client *fake.Clientset) *collector {
+	t.Helper()
+	cfg := config.Config{
+		NodeName: "node-a", PodName: "agent-a", PodNamespace: "monitoring",
+		ProbeTimeout: time.Second, ServiceLabel: "app", AgentSelector: "app=agent",
+		GRPCPort: 9090, HostProc: t.TempDir(), HostCgroup: t.TempDir(),
+	}
+	return &collector{cfg: cfg, client: client, tracker: rate.NewTracker()}
+}
+
+// apiMissing은 보고의 missing 중 Kubernetes API 항목만 "대상 필드" → 사유로 모은다.
+func apiMissing(r *pb.Report) map[string]pb.MissingReason {
+	out := map[string]pb.MissingReason{}
+	for _, m := range r.Missing {
+		if m.Source == pb.MissingSource_MISSING_SOURCE_KUBERNETES_API {
+			out[m.Target+" "+m.Field] = m.Reason
+		}
+	}
+	return out
+}
+
+func TestCollectKubernetesAPI(t *testing.T) {
+	t.Run("목록을 받으면 그 주기의 Pod와 헬스체크를 보고", func(t *testing.T) {
+		client := fake.NewClientset(
+			// IP가 없는 Pod는 헬스체크 없이 not_applicable로 끝난다.
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "boutique", Name: "cart-1", Labels: map[string]string{"app": "cart"}},
+				Spec:       corev1.PodSpec{NodeName: "node-a"},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+		)
+		r := testCollector(t, client).collect()
+		if len(r.Pods) != 1 || r.Pods[0].Service != "cart" {
+			t.Fatalf("pods = %v", r.Pods)
+		}
+		if len(r.Probes) != 1 || r.Probes[0].Result != pb.ProbeResult_PROBE_RESULT_NOT_APPLICABLE || r.Probes[0].TargetPod != "boutique/cart-1" {
+			t.Errorf("probes = %v", r.Probes)
+		}
+		if got := apiMissing(r); len(got) != 0 {
+			t.Errorf("kubernetes_api missing = %v, want 없음", got)
+		}
+	})
+
+	t.Run("API가 실패하면 그 주기에 missing을 남김", func(t *testing.T) {
+		client := fake.NewClientset()
+		client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("api down")
+		})
+		r := testCollector(t, client).collect()
+		if len(r.Pods) != 0 || len(r.Probes) != 0 || len(r.NodeProbes) != 0 {
+			t.Errorf("pods, probes, node_probes = %d, %d, %d, want 0, 0, 0", len(r.Pods), len(r.Probes), len(r.NodeProbes))
+		}
+		want := map[string]pb.MissingReason{"node-a pods": readError, "node-a node_probes": readError}
+		equal(t, apiMissing(r), want)
+	})
 }

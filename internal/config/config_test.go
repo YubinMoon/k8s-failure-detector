@@ -30,13 +30,12 @@ func TestLoadDefaults(t *testing.T) {
 		NodeName: "node-a", PodName: "agent-x", PodNamespace: "monitoring",
 		CollectorAddr:   "collector.monitoring.svc.cluster.local:9000",
 		CollectInterval: 5 * time.Second, ProbeTimeout: 2 * time.Second,
-		HeartbeatInterval: 5 * time.Second, SendInterval: 5 * time.Second,
-		CollectorTimeout: 3 * time.Second, SendBackoffMax: 30 * time.Second, K8sSyncTimeout: 10 * time.Second,
-		QueueCapacity: 120, BatchMaxReports: 20,
-		ServiceLabel: "app", AgentSelector: "app.kubernetes.io/name=monitoring-agent",
+		HeartbeatInterval: 5 * time.Second, CollectorTimeout: 3 * time.Second,
+		QueueCapacity: 120,
+		ServiceLabel:  "app", AgentSelector: "app.kubernetes.io/name=monitoring-agent",
 		NodeIfaceExclude: []string{"lo", "veth"},
-		HTTPPort:         8080, GRPCPort: 9090,
-		HostProc: "/host/proc", HostCgroup: "/host/sys/fs/cgroup",
+		GRPCPort:         9090,
+		HostProc:         "/host/proc", HostCgroup: "/host/sys/fs/cgroup",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -53,21 +52,18 @@ func TestLoadInvalid(t *testing.T) {
 		{"단위 없는 주기", map[string]string{"COLLECT_INTERVAL": "5"}, []string{"COLLECT_INTERVAL"}},
 		// 주기에 기대는 항목(COLLECTOR_TIMEOUT)도 함께 보고된다.
 		{"음수 주기", map[string]string{"HEARTBEAT_INTERVAL": "-5s"}, []string{"HEARTBEAT_INTERVAL", "COLLECTOR_TIMEOUT"}},
-		{"주기 상한 초과", map[string]string{"SEND_INTERVAL": "6m", "SEND_BACKOFF_MAX": "6m"}, []string{"SEND_INTERVAL"}},
+		{"주기 상한 초과", map[string]string{"COLLECT_INTERVAL": "6m"}, []string{"COLLECT_INTERVAL"}},
 		{"Probe 제한 시간 = 주기", map[string]string{"PROBE_TIMEOUT": "5s"}, []string{"PROBE_TIMEOUT"}},
 		{"Probe 제한 시간 0", map[string]string{"PROBE_TIMEOUT": "0s"}, []string{"PROBE_TIMEOUT"}},
-		{"Collector 제한 시간 = 전송 주기", map[string]string{"COLLECTOR_TIMEOUT": "5s"}, []string{"COLLECTOR_TIMEOUT"}},
+		// 보고는 수집 주기 안에서 보내므로 Collector 제한 시간은 수집 주기보다 짧아야 한다.
+		{"Collector 제한 시간 = 수집 주기", map[string]string{"COLLECT_INTERVAL": "3s", "PROBE_TIMEOUT": "1s"}, []string{"COLLECTOR_TIMEOUT"}},
 		{"Collector 제한 시간 ≥ Heartbeat 주기", map[string]string{"HEARTBEAT_INTERVAL": "2s"}, []string{"COLLECTOR_TIMEOUT"}},
-		{"재시도 상한 < 전송 주기", map[string]string{"SEND_BACKOFF_MAX": "4s"}, []string{"SEND_BACKOFF_MAX"}},
-		{"묶음 > 큐", map[string]string{"QUEUE_CAPACITY": "10"}, []string{"BATCH_MAX_REPORTS"}},
-		{"큐 0", map[string]string{"QUEUE_CAPACITY": "0"}, []string{"QUEUE_CAPACITY", "BATCH_MAX_REPORTS"}},
+		{"큐 0", map[string]string{"QUEUE_CAPACITY": "0"}, []string{"QUEUE_CAPACITY"}},
 		{"정수가 아닌 수", map[string]string{"QUEUE_CAPACITY": "many"}, []string{"QUEUE_CAPACITY"}},
-		{"같은 포트", map[string]string{"GRPC_PORT": "8080"}, []string{"GRPC_PORT"}},
-		{"포트 범위 초과", map[string]string{"HTTP_PORT": "70000"}, []string{"HTTP_PORT"}},
+		{"포트 범위 초과", map[string]string{"GRPC_PORT": "70000"}, []string{"GRPC_PORT"}},
 		{"포트 없는 주소", map[string]string{"COLLECTOR_ADDR": "collector"}, []string{"COLLECTOR_ADDR"}},
 		{"host 없는 주소", map[string]string{"COLLECTOR_ADDR": ":9000"}, []string{"COLLECTOR_ADDR"}},
 		{"상대 경로", map[string]string{"HOST_PROC": "proc", "HOST_CGROUP": "./cgroup"}, []string{"HOST_PROC", "HOST_CGROUP"}},
-		{"동기화 대기 상한 초과", map[string]string{"K8S_SYNC_TIMEOUT": "6m"}, []string{"K8S_SYNC_TIMEOUT"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -3,28 +3,25 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/YubinMoon/k8s-failure-detector/internal/config"
 	"github.com/YubinMoon/k8s-failure-detector/internal/kube"
 	"github.com/YubinMoon/k8s-failure-detector/internal/rate"
-	"github.com/YubinMoon/k8s-failure-detector/internal/server"
 	"github.com/YubinMoon/k8s-failure-detector/internal/transport"
 	pb "github.com/YubinMoon/k8s-failure-detector/proto/agent"
 )
-
-const stopTimeout = 2 * time.Second
 
 func main() { os.Exit(run()) }
 
@@ -41,27 +38,19 @@ func run() int {
 		return 1
 	}
 
+	// SIGTERM이나 SIGINT(Ctrl+C)를 받으면 ctx가 끝난다.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	sources := server.NewSources("procfs", "cgroup", "pod_netns", "kubernetes_api")
-	httpSrv := server.NewHTTP(fmt.Sprintf(":%d", cfg.HTTPPort), sources)
-	grpcSrv, health := server.NewGRPC()
-	httpLis, err := net.Listen("tcp", httpSrv.Addr)
-	if err != nil {
-		return fail("http listen failed", err)
-	}
-	grpcLis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort))
+	// 다른 노드의 Agent가 노드 사이 측정에 쓰는 gRPC health 서버. 서비스 ""는 SERVING으로 시작한다.
+	grpcSrv, healthSrv := grpc.NewServer(), health.NewServer()
+	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort))
 	if err != nil {
 		return fail("grpc listen failed", err)
 	}
 	go func() {
-		if err := httpSrv.Serve(httpLis); !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("http server stopped", "err", err)
-		}
-	}()
-	go func() {
-		if err := grpcSrv.Serve(grpcLis); err != nil {
+		if err := grpcSrv.Serve(lis); err != nil {
 			slog.Error("grpc server stopped", "err", err)
 		}
 	}()
@@ -70,31 +59,24 @@ func run() int {
 	if err != nil {
 		return fail("kubernetes client failed", err)
 	}
-	watcher := kube.NewWatcher(client, cfg.NodeName, cfg.PodNamespace, cfg.AgentSelector,
-		func(err error) { sources.Report("kubernetes_api", err) })
 	conn, err := transport.Dial(cfg)
 	if err != nil {
 		return fail("collector dial failed", err)
 	}
 	sender := transport.NewSender(pb.NewCollectorClient(conn), cfg,
 		transport.Identity{AgentID: cfg.PodName, Node: cfg.NodeName, StartedAt: started})
-	// Sender는 수집 루프가 끝난 뒤에 멈춰야 마지막 보고까지 보낸다.
-	sendCtx, stopSend := context.WithCancel(context.Background())
-	defer stopSend()
-	var senders, collecting sync.WaitGroup
-	senders.Go(func() { sender.Run(sendCtx) })
-	senders.Go(func() { sender.RunHeartbeat(sendCtx) })
 
-	if err := watcher.Run(ctx, cfg.K8sSyncTimeout); err != nil {
-		// 노드 메트릭과 Heartbeat는 API 없이도 보낸다.
-		slog.Warn("kubernetes sync not finished, continuing", "err", err)
-	}
-	collecting.Go(func() {
-		c := &collector{cfg: cfg, watcher: watcher, sources: sources, tracker: rate.NewTracker()}
+	// 고루틴 두 개를 띄운다.
+	//   - 수집 루프: 주기마다 수집 → 큐에 넣기 → 전송. 종료 신호를 받으면 지금 주기를 마치고 끝난다.
+	//   - Heartbeat 루프: 수집이 늦어져도 Heartbeat가 밀리지 않도록 따로 돈다.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		c := &collector{cfg: cfg, client: client, tracker: rate.NewTracker()}
 		ticker := time.NewTicker(cfg.CollectInterval)
 		defer ticker.Stop()
 		for {
 			sender.Enqueue(c.collect())
+			sender.Flush()
 			select {
 			case <-ctx.Done():
 				return
@@ -102,30 +84,14 @@ func run() int {
 			}
 		}
 	})
+	wg.Go(func() { sender.RunHeartbeat(ctx) })
 
 	<-ctx.Done()
 	slog.Info("agent stopping")
 	// 다른 Agent의 노드 사이 측정이 종료 중임을 먼저 알 수 있게 한다.
-	health.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
-	collecting.Wait()
-	stopSend()
-	senders.Wait()
-
-	stopped := make(chan struct{})
-	go func() {
-		grpcSrv.GracefulStop()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(stopTimeout):
-		grpcSrv.Stop()
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-	defer cancel()
-	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-		slog.Warn("http shutdown failed", "err", err)
-	}
+	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+	wg.Wait() // 수집 루프가 마지막 주기의 전송까지 마칠 때까지 기다린다
+	grpcSrv.Stop()
 	if err := conn.Close(); err != nil {
 		slog.Warn("collector connection close failed", "err", err)
 	}

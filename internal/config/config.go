@@ -15,16 +15,15 @@ type Config struct {
 	NodeName, PodName, PodNamespace string
 	CollectorAddr                   string
 
-	CollectInterval, ProbeTimeout                    time.Duration
-	HeartbeatInterval, SendInterval                  time.Duration
-	CollectorTimeout, SendBackoffMax, K8sSyncTimeout time.Duration
+	CollectInterval, ProbeTimeout       time.Duration
+	HeartbeatInterval, CollectorTimeout time.Duration
 
-	QueueCapacity, BatchMaxReports int
+	QueueCapacity int
 
 	ServiceLabel, AgentSelector string
 	NodeIfaceExclude            []string
 
-	HTTPPort, GRPCPort   int
+	GRPCPort             int
 	HostProc, HostCgroup string
 }
 
@@ -89,15 +88,10 @@ func Load(getenv func(string) string) (Config, error) {
 		CollectInterval:   l.dur("COLLECT_INTERVAL", 5*time.Second),
 		ProbeTimeout:      l.dur("PROBE_TIMEOUT", 2*time.Second),
 		HeartbeatInterval: l.dur("HEARTBEAT_INTERVAL", 5*time.Second),
-		SendInterval:      l.dur("SEND_INTERVAL", 5*time.Second),
 		CollectorTimeout:  l.dur("COLLECTOR_TIMEOUT", 3*time.Second),
-		SendBackoffMax:    l.dur("SEND_BACKOFF_MAX", 30*time.Second),
-		K8sSyncTimeout:    l.dur("K8S_SYNC_TIMEOUT", 10*time.Second),
 		QueueCapacity:     l.num("QUEUE_CAPACITY", 120),
-		BatchMaxReports:   l.num("BATCH_MAX_REPORTS", 20),
 		ServiceLabel:      l.str("SERVICE_LABEL", "app"),
 		AgentSelector:     l.str("AGENT_SELECTOR", "app.kubernetes.io/name=monitoring-agent"),
-		HTTPPort:          l.num("HTTP_PORT", 8080),
 		GRPCPort:          l.num("GRPC_PORT", 9090),
 		HostProc:          l.str("HOST_PROC", "/host/proc"),
 		HostCgroup:        l.str("HOST_CGROUP", "/host/sys/fs/cgroup"),
@@ -116,17 +110,12 @@ func Load(getenv func(string) string) (Config, error) {
 	interval := func(d time.Duration) bool { return d >= time.Second && d <= 5*time.Minute }
 	l.check(interval(c.CollectInterval), "COLLECT_INTERVAL", "1s~5m")
 	l.check(interval(c.HeartbeatInterval), "HEARTBEAT_INTERVAL", "1s~5m")
-	l.check(interval(c.SendInterval), "SEND_INTERVAL", "1s~5m")
 	l.check(c.ProbeTimeout > 0 && c.ProbeTimeout < c.CollectInterval, "PROBE_TIMEOUT", "0 초과, COLLECT_INTERVAL 미만")
-	l.check(c.CollectorTimeout > 0 && c.CollectorTimeout < c.SendInterval && c.CollectorTimeout < c.HeartbeatInterval,
-		"COLLECTOR_TIMEOUT", "0 초과, SEND_INTERVAL·HEARTBEAT_INTERVAL 미만")
-	l.check(c.SendBackoffMax >= c.SendInterval && c.SendBackoffMax <= 10*time.Minute, "SEND_BACKOFF_MAX", "SEND_INTERVAL 이상, 10m 이하")
-	l.check(c.K8sSyncTimeout > 0 && c.K8sSyncTimeout <= 5*time.Minute, "K8S_SYNC_TIMEOUT", "0 초과, 5m 이하")
+	// 보고는 수집 루프 안에서 보내므로, Collector 호출이 수집 주기보다 길면 주기가 계속 밀린다.
+	l.check(c.CollectorTimeout > 0 && c.CollectorTimeout < c.CollectInterval && c.CollectorTimeout < c.HeartbeatInterval,
+		"COLLECTOR_TIMEOUT", "0 초과, COLLECT_INTERVAL·HEARTBEAT_INTERVAL 미만")
 	l.check(c.QueueCapacity >= 1 && c.QueueCapacity <= 10000, "QUEUE_CAPACITY", "1~10000")
-	l.check(c.BatchMaxReports >= 1 && c.BatchMaxReports <= c.QueueCapacity, "BATCH_MAX_REPORTS", "1~QUEUE_CAPACITY")
-	port := func(p int) bool { return p >= 1 && p <= 65535 }
-	l.check(port(c.HTTPPort), "HTTP_PORT", "1~65535")
-	l.check(port(c.GRPCPort) && c.GRPCPort != c.HTTPPort, "GRPC_PORT", "1~65535, HTTP_PORT와 달라야 한다")
+	l.check(c.GRPCPort >= 1 && c.GRPCPort <= 65535, "GRPC_PORT", "1~65535")
 	l.check(filepath.IsAbs(c.HostProc), "HOST_PROC", "절대 경로여야 한다")
 	l.check(filepath.IsAbs(c.HostCgroup), "HOST_CGROUP", "절대 경로여야 한다")
 	return c, errors.Join(l.errs...)

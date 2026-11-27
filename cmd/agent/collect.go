@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/YubinMoon/k8s-failure-detector/internal/cgroup"
 	"github.com/YubinMoon/k8s-failure-detector/internal/config"
@@ -18,9 +20,11 @@ import (
 	"github.com/YubinMoon/k8s-failure-detector/internal/probe"
 	"github.com/YubinMoon/k8s-failure-detector/internal/procfs"
 	"github.com/YubinMoon/k8s-failure-detector/internal/rate"
-	"github.com/YubinMoon/k8s-failure-detector/internal/server"
 	pb "github.com/YubinMoon/k8s-failure-detector/proto/agent"
 )
+
+// kubeTimeout은 한 주기에서 Kubernetes API에 Pod 목록 두 개를 묻는 데 쓰는 제한 시간이다.
+const kubeTimeout = 2 * time.Second
 
 const (
 	srcCgroup = pb.MissingSource_MISSING_SOURCE_CGROUP
@@ -39,8 +43,7 @@ func missing(src pb.MissingSource, target string, reason pb.MissingReason, field
 // collector는 한 주기의 수집을 맡는다. collect는 고루틴 하나에서만 부른다.
 type collector struct {
 	cfg     config.Config
-	watcher *kube.Watcher
-	sources *server.Sources
+	client  kubernetes.Interface
 	tracker *rate.Tracker
 }
 
@@ -50,17 +53,20 @@ func (c *collector) collect() *pb.Report {
 	r := &pb.Report{AgentId: cfg.PodName, Node: cfg.NodeName, ObservedAt: timestamppb.New(tick)}
 	const readError = pb.MissingReason_MISSING_REASON_READ_ERROR
 
-	pods, podsOK := c.watcher.NodePods()
-	agents, agentsOK := c.watcher.AgentPods()
-	if !podsOK {
-		pods, r.Missing = nil, append(r.Missing, missing(srcAPI, cfg.NodeName, readError, "pods")...)
+	// 이번 주기의 Pod 목록을 Kubernetes API에 직접 묻는다.
+	// 실패하면 그 목록은 비우고 missing에 남겨, API 문제가 이번 보고에 바로 드러나게 한다.
+	apiCtx, cancel := context.WithTimeout(context.Background(), kubeTimeout)
+	pods, err := kube.NodePods(apiCtx, c.client, cfg.NodeName)
+	if err != nil {
+		slog.Warn("list node pods failed", "err", err)
+		r.Missing = append(r.Missing, missing(srcAPI, cfg.NodeName, readError, "pods")...)
 	}
-	if !agentsOK {
-		agents, r.Missing = nil, append(r.Missing, missing(srcAPI, cfg.NodeName, readError, "node_probes")...)
+	agents, err := kube.AgentPods(apiCtx, c.client, cfg.PodNamespace, cfg.AgentSelector)
+	if err != nil {
+		slog.Warn("list agent pods failed", "err", err)
+		r.Missing = append(r.Missing, missing(srcAPI, cfg.NodeName, readError, "node_probes")...)
 	}
-	if podsOK && agentsOK {
-		c.sources.Report("kubernetes_api", nil)
-	}
+	cancel()
 
 	// Probe를 먼저 시작하고, 도는 동안 리소스를 읽는다. 결과는 각자 자기 자리에 쓴다.
 	// 종료 신호로 취소된 Probe가 실패로 보고되지 않도록 제한 시간만 건다.
@@ -93,11 +99,15 @@ func (c *collector) collect() *pb.Report {
 	}
 
 	node, miss, err := procfs.Node(cfg.HostProc, cfg.NodeName, cfg.NodeIfaceExclude, c.tracker, time.Now())
-	c.sources.Report("procfs", err)
+	if err != nil {
+		slog.Warn("procfs read failed", "err", err)
+	}
 	r.NodeMetrics, r.Missing = node, append(r.Missing, miss...)
 
 	podDirs, scanErr := cgroup.Scan(cfg.HostCgroup)
-	var cgErrs, netErrs []error
+	if scanErr != nil {
+		slog.Warn("cgroup scan failed", "err", scanErr)
+	}
 	for _, info := range infos {
 		dir, dirErr := podDirs[info.CgroupUID], error(nil)
 		if scanErr != nil {
@@ -105,16 +115,9 @@ func (c *collector) collect() *pb.Report {
 		} else if dir == "" {
 			dirErr = cgroup.ErrNotFound
 		}
-		m, miss, cgErr, netErr := podMetrics(info, dir, dirErr, cfg.HostProc, c.tracker, time.Now())
+		m, miss := podMetrics(info, dir, dirErr, cfg.HostProc, c.tracker, time.Now())
 		r.Pods, r.Missing = append(r.Pods, m), append(r.Missing, miss...)
-		cgErrs, netErrs = append(cgErrs, cgErr), append(netErrs, netErr)
 	}
-	// 탐색이 실패하면 Pod마다 같은 오류가 쌓이므로 하나만 남긴다.
-	if scanErr != nil {
-		cgErrs, netErrs = []error{scanErr}, []error{scanErr}
-	}
-	c.sources.Report("cgroup", errors.Join(cgErrs...))
-	c.sources.Report("pod_netns", errors.Join(netErrs...))
 
 	wg.Wait()
 	c.tracker.Prune(tick)
@@ -122,19 +125,18 @@ func (c *collector) collect() *pb.Report {
 }
 
 // podMetrics는 Pod 하나의 리소스를 읽는다. dirErr는 podDir을 얻지 못한 이유다(얻었으면 nil).
-// cgErr·netErr는 출처 진단용이며, 종료된 Pod에서는 정상인 ErrNotFound는 넣지 않는다.
-func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string, tr *rate.Tracker, now time.Time) (m *pb.PodMetrics, miss []*pb.Missing, cgErr, netErr error) {
+// 읽지 못한 값은 비우고 그 사유를 miss에 담는다.
+func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string, tr *rate.Tracker, now time.Time) (m *pb.PodMetrics, miss []*pb.Missing) {
 	pod := info.Namespace + "/" + info.Name
 	m = &pb.PodMetrics{
 		Namespace: info.Namespace, Pod: info.Name, PodUid: info.UID, Service: info.Service,
 		Workload: info.Workload, Phase: info.Phase, Ready: info.Ready, Restarts: info.Restarts,
 	}
-	// reason은 오류를 missing 사유로 바꾸고, 출처 오류면 dst에 모은다.
-	reason := func(dst *error, err error) pb.MissingReason {
+	// reason은 오류를 missing 사유로 바꾼다. 디렉터리가 없으면 cgroup_not_found, 그 밖에는 read_error다.
+	reason := func(err error) pb.MissingReason {
 		if errors.Is(err, cgroup.ErrNotFound) {
 			return pb.MissingReason_MISSING_REASON_CGROUP_NOT_FOUND
 		}
-		*dst = errors.Join(*dst, err)
 		return pb.MissingReason_MISSING_REASON_READ_ERROR
 	}
 
@@ -147,11 +149,11 @@ func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string,
 			dir, err = cgroup.ContainerDir(podDir, c.ID)
 		}
 		if err != nil {
-			miss = append(miss, missing(srcCgroup, target, reason(&cgErr, err), "cpu_millicores", "memory_bytes")...)
+			miss = append(miss, missing(srcCgroup, target, reason(err), "cpu_millicores", "memory_bytes")...)
 			continue
 		}
 		if usec, err := cgroup.CPUUsageUsec(dir); err != nil {
-			miss = append(miss, missing(srcCgroup, target, reason(&cgErr, err), "cpu_millicores")...)
+			miss = append(miss, missing(srcCgroup, target, reason(err), "cpu_millicores")...)
 		} else if perSec, r := tr.Rate("ctr/"+c.ID+"/cpu", usec, now); r != 0 {
 			miss = append(miss, missing(srcCgroup, target, r, "cpu_millicores")...)
 		} else {
@@ -159,7 +161,7 @@ func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string,
 			cm.CpuMillicores = &milli
 		}
 		if mem, err := cgroup.MemoryCurrent(dir); err != nil {
-			miss = append(miss, missing(srcCgroup, target, reason(&cgErr, err), "memory_bytes")...)
+			miss = append(miss, missing(srcCgroup, target, reason(err), "memory_bytes")...)
 		} else {
 			cm.MemoryBytes = &mem
 		}
@@ -173,7 +175,7 @@ func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string,
 		eth0, err = podEth0(podDir, hostProc)
 	}
 	if err != nil {
-		miss = append(miss, missing(srcNetns, pod, reason(&netErr, err), "network")...)
+		miss = append(miss, missing(srcNetns, pod, reason(err), "network")...)
 		return
 	}
 	bps := func(dir string, value uint64) *float64 {
