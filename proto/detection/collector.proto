@@ -1,0 +1,129 @@
+syntax = "proto3";
+
+package detection;
+
+import "agent/collector.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/YubinMoon/k8s-failure-detector/proto/detection";
+
+service Collector {
+  rpc Query(QueryRequest) returns (QueryResponse);
+}
+
+message QueryRequest {
+  google.protobuf.Timestamp from = 1;
+  google.protobuf.Timestamp to = 2;
+}
+
+message QueryResponse {
+  repeated ReportRow reports = 1;
+  repeated InterfaceRow interfaces = 2;
+  repeated PodRow pods = 3;
+  repeated ContainerRow containers = 4;
+  repeated ProbeRow probes = 5;
+  repeated NodeProbeRow node_probes = 6;
+  repeated MissingRow missing = 7;
+  repeated HeartbeatRow heartbeats = 8;
+}
+
+message ReportRow {
+  string agent_id = 1;
+  string node = 2;
+  uint64 seq = 3;
+  google.protobuf.Timestamp observed_at = 4;
+  google.protobuf.Timestamp received_at = 5;
+  optional double cpu_percent = 6;
+  optional uint32 cpu_cores = 7;
+  optional uint64 memory_bytes = 8;
+  optional uint64 memory_total_bytes = 9;
+  optional double memory_percent = 10;
+}
+
+message InterfaceRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  string iface = 3;
+  optional uint64 rx_bytes = 4;
+  optional uint64 tx_bytes = 5;
+  optional double rx_bps = 6;
+  optional double tx_bps = 7;
+  optional uint64 rx_errors = 8;
+  optional uint64 tx_errors = 9;
+  optional uint64 rx_drops = 10;
+  optional uint64 tx_drops = 11;
+}
+
+message PodRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  string namespace = 3;
+  string pod = 4;
+  string pod_uid = 5;
+  string service = 6;
+  string workload = 7;
+  string phase = 8;
+  bool ready = 9;
+  uint32 restarts = 10;
+  optional uint64 rx_bytes = 11;
+  optional uint64 tx_bytes = 12;
+  optional double rx_bps = 13;
+  optional double tx_bps = 14;
+}
+
+message ContainerRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  string namespace = 3;
+  string pod = 4;
+  string service = 5;
+  string name = 6;
+  string container_id = 7;
+  optional double cpu_millicores = 8;
+  optional uint64 memory_bytes = 9;
+}
+
+message ProbeRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  string target_pod = 3;
+  string service = 4;
+  string source = 5;
+  optional agent.ProbeProtocol protocol = 6;
+  optional string address = 7;
+  agent.ProbeResult result = 8;
+  optional double latency_ms = 9;
+  optional uint32 http_status = 10;
+}
+
+message NodeProbeRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  string target_node = 3;
+  string target_agent_pod = 4;
+  string address = 5;
+  agent.ProbeResult tcp_result = 6;
+  optional double tcp_latency_ms = 7;
+  optional agent.ProbeResult grpc_result = 8;
+  optional double grpc_latency_ms = 9;
+}
+
+message MissingRow {
+  google.protobuf.Timestamp observed_at = 1;
+  string node = 2;
+  agent.MissingSource source = 3;
+  string target = 4;
+  string field = 5;
+  agent.MissingReason reason = 6;
+}
+
+message HeartbeatRow {
+  google.protobuf.Timestamp received_at = 1;
+  string agent_id = 2;
+  string node = 3;
+  uint64 seq = 4;
+  google.protobuf.Timestamp started_at = 5;
+  google.protobuf.Timestamp sent_at = 6;
+  uint64 send_failures = 7;
+  uint64 dropped_reports = 8;
+}
