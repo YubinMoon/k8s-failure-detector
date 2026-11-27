@@ -9,3 +9,5 @@
 [Monitoring Agent 구현](components/monitoring-agent-implementation.md) : 설계 문서와 달라진 구현 내용
 
 [Metrics Collector](components/metrics-collector.md) : 중앙 Collector의 수신 검사, 저장 구조, 조회 API, 배포 구성, 테스트
+
+[Metrics Collector 구현](components/metrics-collector-implementation.md) : 설계 문서와 달라진 구현 내용
