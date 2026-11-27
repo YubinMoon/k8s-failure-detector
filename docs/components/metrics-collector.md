@@ -1,19 +1,20 @@
 # Metrics Collector
 
-> 상태: **설계**. 이 문서는 구현 전 설계입니다. 구현에서 달라진 점은 구현 문서에 따로 적습니다.
+> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일과 클러스터 배포·전체 시스템 테스트는 Web UI까지 구현한 뒤 작성하고 수행합니다.
 
 Metrics Collector는 클러스터에 **하나만** 배포되어, 모든 노드의 Monitoring Agent가 보낸 보고와 Heartbeat를 받아 검사·정규화한 뒤 SQLite 파일에 저장합니다. Detection Engine은 저장된 관측값을 Collector에 조회해 장애를 판정합니다. Collector는 측정이나 장애 판정을 하지 않습니다.
 
 ## 목차
 
 1. [역할과 범위](#1-역할과-범위)
-2. [받는 데이터](#2-받는-데이터)
-3. [수신 검사와 정규화](#3-수신-검사와-정규화)
-4. [저장](#4-저장)
-5. [조회](#5-조회)
-6. [배포 구성](#6-배포-구성)
-7. [테스트](#7-테스트)
-8. [알려진 한계](#8-알려진-한계)
+2. [코드 구성](#2-코드-구성)
+3. [받는 데이터](#3-받는-데이터)
+4. [수신 검사와 정규화](#4-수신-검사와-정규화)
+5. [저장](#5-저장)
+6. [조회](#6-조회)
+7. [설정과 배포 구성](#7-설정과-배포-구성)
+8. [테스트](#8-테스트)
+9. [알려진 한계](#9-알려진-한계)
 
 ## 1. 역할과 범위
 
@@ -35,9 +36,31 @@ Collector가 하지 않는 일은 다음과 같습니다.
 
 Collector를 여러 개로 나누지 않는 이유는 저장소를 나누고 서로 맞추는 문제가 생기고, 과제의 중앙 Collector 구조와도 다르기 때문입니다.
 
-## 2. 받는 데이터
+## 2. 코드 구성
 
-Agent와의 계약은 Agent가 이미 쓰는 protobuf 정의(`proto/agent/collector.proto`, 서비스 `agent.Collector`)입니다. Collector는 이 정의를 그대로 구현하며, 필드 구성은 [Monitoring Agent](monitoring-agent.md) 5절 "데이터 구성"과 [Monitoring Agent 구현](monitoring-agent-implementation.md) 5절을 따릅니다.
+Collector는 Go로 작성한 프로그램 하나이며, Agent와 같은 Go 모듈에서 같은 protobuf 정의로 빌드합니다. 진입점 `cmd/collector`가 gRPC 서버와 SQLite 저장소를 조립합니다.
+
+### 패키지
+
+- **`cmd/collector`**: 진입점입니다. 설정을 읽고, gRPC 서버에 서비스를 등록하고, 보존 기간 삭제 루프를 돌리고, 종료를 처리합니다.
+- **`internal/collector`**: gRPC 호출을 받는 부분입니다. `collector.go`는 `Report`, `Heartbeat`, `Query` 세 호출을 받아 검사·저장·조회를 부르고, 결과를 gRPC 상태 코드로 바꿉니다. `validate.go`는 수신 검사(4절)를 합니다. 서버 하나(`Server`)가 `agent.Collector`와 `detection.Collector` 두 서비스를 함께 구현합니다.
+- **`internal/store`**: SQLite 저장소입니다. `schema.go`는 표 8개와 색인을 정의하고, `store.go`는 DB 열기, 보고·Heartbeat 저장, 보존 기간 삭제를 맡습니다. `query.go`는 기간 조회를 맡습니다.
+- **`internal/config`**: `collector.go`에서 환경 변수를 읽고 검증합니다(7절).
+- **`proto/detection`**: Detection Engine과의 조회 계약(`collector.proto`)과 `protoc`로 만든 Go 코드입니다. Agent와의 계약은 `proto/agent/collector.proto`를 그대로 씁니다.
+
+### 시작과 종료
+
+1. 설정을 읽고 검증합니다. 잘못된 값이 있으면 바로 종료합니다.
+2. gRPC 포트를 엽니다.
+3. SQLite 파일을 열고, 표와 색인이 없으면 만듭니다.
+4. 보존 기간이 지난 행을 한 번 지웁니다. 실패해도 경고만 남기고 계속합니다.
+5. gRPC 서버에 `agent.Collector`, `detection.Collector`, `grpc.health.v1.Health` 세 서비스를 등록하고 health를 `SERVING`으로 둡니다.
+6. 1분마다 보존 기간 삭제를 하는 루프와 gRPC 서버를 시작합니다.
+7. 종료 신호를 받으면 health를 `NOT_SERVING`으로 바꾸고, 진행 중인 호출이 끝나기를 최대 5초 기다린 뒤(`GracefulStop`), 한도를 넘기면 강제 종료(`Stop`)합니다. 그다음 보존 루프를 멈추고 DB를 닫습니다.
+
+## 3. 받는 데이터
+
+Agent와의 계약은 Agent가 이미 쓰는 protobuf 정의(`proto/agent/collector.proto`, 서비스 `agent.Collector`)입니다. Collector는 이 정의를 그대로 구현하며, 필드 구성은 [Monitoring Agent](monitoring-agent.md) 6절 "데이터 구성"을 따릅니다.
 
 - **`Report`**: 보고 여러 건을 묶어 보냅니다. 보고 1건에는 한 수집 주기(기본 5초)의 노드 메트릭, Pod·컨테이너 메트릭, 헬스체크, 노드 사이 측정, 누락 사유가 담깁니다.
 - **`Heartbeat`**: Agent의 생존 신호입니다. 보고와 별도 호출로 오며, Agent는 실패한 Heartbeat를 다시 보내지 않습니다.
@@ -51,7 +74,7 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 - **Agent 재시작**: Agent 컨테이너가 다시 시작되면 `seq`가 0부터 다시 시작합니다. `agent_id`(Pod 이름)는 그대로일 수 있으므로 `seq`만으로는 보고를 구분할 수 없습니다.
 - **메시지 크기**: 묶음 하나는 최대 20건(기본값)이라 gRPC 기본 수신 한도(4MiB)보다 훨씬 작을 것으로 예상합니다. 한도를 넘으면 gRPC가 `RESOURCE_EXHAUSTED`로 거부하고, Agent는 그 묶음을 다시 보내지 않습니다.
 
-## 3. 수신 검사와 정규화
+## 4. 수신 검사와 정규화
 
 ### 처리 순서
 
@@ -59,10 +82,12 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 
 1. 묶음 안의 모든 보고를 검사합니다. 하나라도 잘못되었으면 아무것도 저장하지 않고 `INVALID_ARGUMENT`를 돌려줍니다.
 2. Collector 시계로 수신 시각(`received_at`)을 한 번 정해, 묶음의 모든 보고에 같은 값을 붙입니다.
-3. 트랜잭션 하나를 열고 보고를 차례로 저장합니다. 이미 저장된 보고는 건너뜁니다(4절 "중복 제거").
+3. 트랜잭션 하나를 열고 보고를 차례로 저장합니다. 이미 저장된 보고는 건너뜁니다(5절 "중복 제거").
 4. 모두 저장되면 확정(commit)하고 성공을 돌려줍니다. 저장 중에 오류가 나면 묶음 전체를 되돌리고(rollback) `UNAVAILABLE`을 돌려줘 Agent가 다시 보내게 합니다.
 
 `Heartbeat` 호출도 같습니다. 검사에 실패하면 `INVALID_ARGUMENT`, 저장에 실패하면 `UNAVAILABLE`입니다.
+
+검사는 `internal/collector/validate.go`, 저장은 `internal/store/store.go`가 맡습니다.
 
 묶음 단위로 받거나 거부하는 이유는 잘못된 보고를 드러내기 위해서입니다. 일부만 저장하고 성공을 돌려주면, 저장하지 않은 보고가 Agent의 버린 수에도 남지 않습니다. 잘못된 보고는 Agent와 Collector의 정의가 어긋난 버그이므로, 묶음 전체를 거부해 Agent의 버린 수와 Collector 로그 양쪽에 나타나게 합니다.
 
@@ -93,14 +118,14 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 - **값 없음 유지**: 비어 있는 `optional` 값은 NULL로 저장합니다. 0으로 채우지 않습니다.
 - **단위와 식별자는 그대로**: 단위(ms, bytes, bytes/s, millicores, %)와 식별자(노드 이름, 서비스 이름, `<namespace>/<pod>`)는 Agent가 보낸 값을 바꾸지 않습니다. 서비스 이름을 다시 정하거나 비율을 계산하지 않습니다.
 
-## 4. 저장
+## 5. 저장
 
 ### 저장소
 
 - **SQLite 파일 하나**: 별도의 데이터베이스 서버 없이 파일 하나로 표와 SQL 조회를 쓸 수 있고, Collector가 다시 시작해도 기록이 남습니다.
-- **드라이버**: C 컴파일러 없이 빌드되는 순수 Go SQLite 드라이버를 씁니다. 정적 바이너리 하나로 이미지를 만들 수 있습니다.
+- **드라이버**: C 컴파일러 없이 빌드되는 순수 Go SQLite 드라이버 `modernc.org/sqlite` v1.61.1을 씁니다. 정적 바이너리 하나로 이미지를 만들 수 있습니다.
 - **연결 하나**: DB 연결을 하나만 열어, 여러 Agent의 저장과 Detection Engine의 조회가 차례로 실행되게 합니다. 동시에 쓰다가 생기는 잠금 충돌을 처리하지 않아도 됩니다. 저장할 양이 많지 않아(아래 "데이터 양") 차례로 실행해도 충분하다고 봅니다.
-- **표 만들기**: 시작할 때 표가 없으면 만듭니다. 표 구성이 바뀌면 기존 파일을 지우고 새로 만듭니다.
+- **표 만들기**: 시작할 때 8개 표와 각 표의 기준 시각 색인이 없으면 만듭니다(`internal/store/schema.go`). 표 구성이 바뀌면 기존 파일을 지우고 새로 만듭니다.
 
 ### 저장 형식
 
@@ -112,7 +137,7 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 
 ### 표 구성
 
-표는 받는 데이터의 종류마다 하나씩, 모두 8개입니다. 타입 표기는 [Monitoring Agent](monitoring-agent.md) 5절 "데이터 구성"과 같고, `enum(...)`은 가질 수 있는 값입니다(저장은 번호로 합니다).
+표는 받는 데이터의 종류마다 하나씩, 모두 8개입니다. 타입 표기는 [Monitoring Agent](monitoring-agent.md) 6절 "데이터 구성"과 같고, `enum(...)`은 가질 수 있는 값입니다(저장은 번호로 합니다).
 
 ```yaml
 reports:                                   # 보고 1건 = 1행, 노드 메트릭 포함
@@ -217,7 +242,7 @@ heartbeats:
 
 ### 중복 제거
 
-- **보고**: `reports`에는 (`agent_id`, `seq`, `observed_at`)가 같은 행을 하나만 둡니다. 보고를 넣을 때 같은 행이 이미 있으면 그 보고에 딸린 행(인터페이스, Pod 등)도 넣지 않고 건너뜁니다.
+- **보고**: `reports`에는 (`agent_id`, `seq`, `observed_at`)가 같은 행을 하나만 둡니다. 이 세 열에 고유 조건(`UNIQUE`)을 두고 `ON CONFLICT DO NOTHING`으로 넣어, 같은 행이 이미 있으면 그 보고에 딸린 행(인터페이스, Pod 등)도 넣지 않고 건너뜁니다.
   - `seq`만 쓰지 않는 이유: Agent 컨테이너가 다시 시작하면 같은 `agent_id`에서 `seq`가 0부터 다시 시작합니다. 관측 시각까지 같아야 같은 보고입니다.
 - **Heartbeat**: (`agent_id`, `started_at`, `seq`)가 같은 행을 하나만 둡니다. Agent는 Heartbeat를 다시 보내지 않지만, 보고와 같은 규칙으로 저장합니다.
 - **응답**: 건너뛴 보고도 성공으로 칩니다. 그래서 Agent는 응답을 받지 못해 다시 보낸 묶음도 정상적으로 큐에서 지웁니다.
@@ -236,19 +261,19 @@ heartbeats:
 
 노드 4개, Pod 30개 정도면 5초마다 보고 4건과 행 약 120개가 생깁니다. Pod, 컨테이너, 헬스체크가 각각 Pod 수만큼이고, 노드 사이 측정이 4×3 = 12개입니다. 하루에 약 200만 행입니다. 실제 파일 크기와 저장·조회 시간은 전체 시스템 테스트에서 측정합니다.
 
-## 5. 조회
+## 6. 조회
 
 ### 방식
 
 - Detection Engine이 기간을 정해 요청을 보내면 Collector가 그 기간의 모든 표(8개)를 한 번에 돌려주는 gRPC 호출(unary RPC)입니다. Collector가 먼저 데이터를 보내는(push) 방식이나 스트리밍은 쓰지 않습니다. Detection Engine은 판정 주기마다 필요한 기간을 다시 읽습니다.
-- 계약은 `proto/detection/collector.proto`(패키지 `detection`, 서비스 `detection.Collector`)에 둡니다. Agent 계약과 같은 규칙으로, 폴더 이름은 호출하는 쪽이고 파일·서비스 이름은 Collector입니다. enum은 Agent 계약의 것(`agent.ProbeResult` 등)을 가져와 그대로 씁니다.
-- 호출은 `Query` 하나뿐이며, 읽기 트랜잭션 하나에서 8개 표를 함께 읽어 시점이 어긋나지 않게 돌려줍니다. 저장된 값을 계산하거나 합치지 않고 그대로 돌려줍니다.
+- 계약은 `proto/detection/collector.proto`(패키지 `detection`, 서비스 `detection.Collector`)에 두고, `protoc`로 Go 코드를 만듭니다. Agent 계약과 같은 규칙으로, 폴더 이름은 호출하는 쪽이고 파일·서비스 이름은 Collector입니다. enum은 Agent 계약의 것(`agent.ProbeResult` 등)을 가져와 그대로 씁니다.
+- 호출은 `Query` 하나뿐이며, 읽기 전용 트랜잭션 하나에서 8개 표를 함께 읽어 시점이 어긋나지 않게 돌려줍니다. 저장된 값을 계산하거나 합치지 않고 그대로 돌려줍니다.
 - 조회 서비스는 Agent 계약과 같은 gRPC 서버·포트에 함께 등록합니다.
 
 ### 조회 조건
 
 - **기간** (`from`, `to`): `from`은 필수이고 `to`는 선택입니다. 각 표의 기준 시각(`heartbeats`는 `received_at`, 나머지는 `observed_at`)이 `from` 이상인 행을 돌려줍니다. `to`를 지정하면 `to` 미만까지만 돌려주고, 비우면 끝 제한 없이 `from` 이후의 모든 행을 돌려줍니다. 기간을 이어 붙여 조회할 때는 `to`를 지정하면 경계의 행이 두 번 나오거나 빠지지 않습니다.
-- **순서**: 표마다 기준 시각 오름차순이고, 시각이 같으면 저장된 순서입니다.
+- **순서**: 표마다 기준 시각 오름차순이고, 시각이 같으면 저장된 순서(`rowid`)입니다.
 - **최근 값**: 마지막 Heartbeat처럼 최근 값만 필요할 때도 최근 기간을 조회해 마지막 행을 씁니다. "최신 값" 전용 호출은 두지 않습니다.
 
 ### 오류
@@ -281,33 +306,46 @@ QueryResponse:                             # 각 목록은 기준 시각 오름�
   heartbeats: [HeartbeatRow]               # heartbeats 표
 ```
 
-- **행 메시지**: `ReportRow`, `InterfaceRow`, `PodRow`, `ContainerRow`, `ProbeRow`, `NodeProbeRow`, `MissingRow`, `HeartbeatRow`의 필드는 4절 "표 구성"의 열과 이름·타입이 같습니다. NULL인 열은 `optional` 필드를 비워서 돌려줍니다.
+- **행 메시지**: `ReportRow`, `InterfaceRow`, `PodRow`, `ContainerRow`, `ProbeRow`, `NodeProbeRow`, `MissingRow`, `HeartbeatRow`의 필드는 5절 "표 구성"의 열과 이름·타입이 같습니다. NULL인 열은 `optional` 필드를 비워서 돌려줍니다.
 - **enum**: `result`, `protocol`, `source`, `reason` 같은 열은 Agent 계약의 enum 타입으로 돌려줍니다.
 
-## 6. 배포 구성
+## 7. 설정과 배포 구성
 
-- **언어**: Go. Agent와 같은 모듈에서 같은 protobuf 정의로 빌드합니다.
+### 설정
+
+환경 변수로 받고, 시작할 때 검증해 잘못된 값이 있으면 종료합니다.
+
+- `GRPC_PORT`: gRPC 포트 (기본 9000, 1~65535)
+- `DB_PATH`: SQLite 파일 경로 (기본 `/data/collector.db`)
+- `RETENTION`: 보존 기간 (기본 24h, 1m 이상 720h 이하)
+- **빈 값 처리**: `DB_PATH`는 환경 변수가 없을 때만 기본값을 쓰고, 빈 문자열이나 공백으로 명시하면 오류로 종료합니다. `GRPC_PORT`와 `RETENTION`은 설정하지 않거나 빈 문자열이면 기본값을 씁니다.
+
+### 서버
+
+- **포트**: gRPC 9000 하나로 Agent의 보고, Detection Engine의 조회, 상태 확인을 모두 받습니다.
+- **연결 유지 정책**: keepalive 확인 신호를 5초 간격까지 허용하고, 진행 중인 호출이 없을 때도 허용합니다(3절).
+- **상태 확인**: gRPC 표준 health 서비스(`grpc.health.v1.Health`)를 등록합니다. DB를 연 뒤 `SERVING`이 되고, 종료 신호를 받으면 먼저 `NOT_SERVING`으로 바꿉니다.
+- **종료**: 종료 신호를 받으면 새 호출을 받지 않고, 진행 중인 호출(저장 트랜잭션 포함)이 끝나기를 최대 5초 기다립니다. 한도를 넘기면 강제 종료한 뒤 보존 루프를 정리하고 DB를 닫습니다.
+
+### 배포 구성
+
+> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. Web UI까지 구현한 뒤 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
+
 - **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지)
 - **배포 단위**: Deployment, 복제본 1개
 - **업데이트 방식**: 기존 Pod를 먼저 종료한 뒤 새 Pod를 만듭니다(`Recreate`). 두 Collector가 같은 DB 파일을 동시에 열지 않게 하기 위해서입니다. 교체하는 동안 Agent는 보고를 큐에 보관했다가 다시 보냅니다.
 - **저장 공간**: PersistentVolumeClaim(ReadWriteOnce)을 `/data`에 마운트하고 DB 파일을 `/data/collector.db`에 둡니다. Pod를 다시 만들어도 기록이 남습니다. 클러스터에 쓸 수 있는 저장소 클래스가 없으면 hostPath 볼륨과 노드 고정으로 바꿉니다.
 - **배치 노드**: 제한하지 않습니다.
-- **포트**: gRPC 9000 하나로 Agent의 보고, Detection Engine의 조회, 상태 확인을 모두 받습니다.
 - **Service**: ClusterIP Service를 두고, Agent의 `COLLECTOR_ADDR`에 이 Service의 주소와 포트를 넣습니다.
-- **연결 유지 정책**: keepalive 확인 신호를 5초 간격까지 허용하고, 진행 중인 호출이 없을 때도 허용합니다(2절).
-- **상태 확인**: gRPC 표준 health 서비스(`grpc.health.v1.Health`)를 등록하고, Kubernetes의 gRPC probe로 readiness·liveness를 확인합니다. DB를 열고 서버가 뜬 뒤 `SERVING`이 되고, 종료 신호를 받으면 먼저 `NOT_SERVING`으로 바꿉니다.
-- **종료**: 종료 신호를 받으면 새 호출을 받지 않고, 진행 중인 호출(저장 트랜잭션 포함)이 끝나기를 기다린 뒤 DB를 닫습니다. 기다리는 시간에는 한도를 둡니다.
+- **상태 확인**: Kubernetes의 gRPC probe로 readiness·liveness를 확인합니다.
 - **권한**: Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 마운트하지 않습니다. root가 아닌 사용자로 실행하고 capability를 모두 제거하며, 쓰기는 `/data`에만 합니다.
-- **설정**: 환경 변수(ConfigMap)로 받습니다. 시작할 때 검증해 잘못된 값이 있으면 종료합니다.
-  - `GRPC_PORT`: gRPC 포트 (기본 9000)
-  - `DB_PATH`: SQLite 파일 경로 (기본 `/data/collector.db`)
-  - `RETENTION`: 보존 기간 (기본 24h, 1m 이상 720h 이하)
+- **설정**: ConfigMap으로 위 환경 변수를 넣습니다.
 
-## 7. 테스트
+## 8. 테스트
 
-실제 SQLite 파일(테스트마다 임시 디렉터리)과 메모리 안의 gRPC 연결을 써서 단위 테스트만 수행합니다. 저장소를 가짜로 바꾸지 않습니다.
+단위 테스트만 수행했습니다(`internal/config`, `internal/store`, `internal/collector`, `cmd/collector`). `go test -count=1 ./...`로 실행합니다. 저장소를 가짜로 바꾸지 않고, 테스트마다 임시 디렉터리의 실제 SQLite 파일과 메모리 안의 gRPC 연결(`bufconn`)·로컬 TCP 리스너를 씁니다.
 
-- **수신 검사**: 3절의 거부 항목마다 `INVALID_ARGUMENT`가 나오고 아무 행도 저장되지 않음. 거부하지 않는 경우(빈 `optional` 값, 비어 있는 `grpc`, 빈 묶음)는 성공
+- **수신 검사**: 4절의 거부 항목마다 `INVALID_ARGUMENT`가 나오고 아무 행도 저장되지 않음. 거부하지 않는 경우(빈 `optional` 값, 비어 있는 `grpc`, 빈 묶음)는 성공
 - **값 없음과 0**: 비어 있는 `optional` 값은 NULL로, 0은 0으로 저장되고 조회 응답에서도 구분됨
 - **정규화**: 중첩 목록이 표마다 펼쳐지고 각 행에 노드·관측 시각(컨테이너는 Pod·서비스도)이 붙음. 시각이 나노초까지 그대로 돌아오고 수신 시각이 붙음
 - **중복 제거**: 같은 묶음을 두 번 보내면 한 번만 저장되고 두 번 다 성공. 이미 저장된 보고와 새 보고가 섞인 묶음은 새 보고만 저장. `seq`가 같아도 관측 시각이 다르면 따로 저장(Agent 재시작)
@@ -316,8 +354,11 @@ QueryResponse:                             # 각 목록은 기준 시각 오름�
 - **조회 조건**: 기간 경계(`from` 포함, `to` 제외), `to`를 비웠을 때 `from` 이후 전체 반환, 8개 표가 한 번에 시각 오름차순으로 돌아옴, 잘못된 기간의 오류
 - **보존 기간**: 기준 시각이 보존 기간보다 오래된 행만 모든 표에서 지워짐. Heartbeat는 수신 시각 기준
 - **설정 검증**: 범위를 벗어난 포트, 빈 경로, 범위를 벗어난 보존 기간 거부
+- **시작과 종료**: 표·색인 생성, DB를 다시 열어도 데이터 유지, 세 gRPC 서비스 등록과 health 상태 변화(`SERVING` → `NOT_SERVING`), 시작 시와 주기마다의 보존 기간 삭제, 실제 서버로 `Report`·`Heartbeat`·`Query` 왕복
 
-## 8. 알려진 한계
+클러스터 배포, 저장소 클래스 확인, 장시간 데이터 양·조회 시간 측정은 Web UI 구현 뒤 전체 시스템 테스트에서 진행합니다.
+
+## 9. 알려진 한계
 
 - **단일 장애 지점**: Collector가 하나뿐이라 Collector가 멈추면 모든 노드의 데이터가 함께 멈춥니다. Agent가 보관할 수 있는 동안(기본 약 10분)의 보고는 나중에 다시 오지만, Heartbeat는 다시 오지 않아 그 구간이 모든 노드에서 함께 빕니다. Detection Engine은 모든 노드의 Heartbeat가 한꺼번에 끊기면 노드 장애가 아니라 Collector 쪽 문제로 봐야 합니다.
 - **Collector가 놓인 노드의 장애**: 그 노드가 멈추면 Collector도 멈추고, Kubernetes가 다른 노드에 다시 만들기까지 몇 분이 걸립니다. ReadWriteOnce 볼륨이 원래 노드에서 떨어지지 않아 새 Pod가 바로 뜨지 못할 수도 있습니다. 노드 장애 실험(E5)은 Collector가 없는 노드에서 하고, 실험 기록에 Collector의 위치를 남깁니다.
