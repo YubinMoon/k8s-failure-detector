@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+{{if .RefreshSec}}<meta http-equiv="refresh" content="{{.RefreshSec}}">{{end}}
+<title>Monitoring Overview</title>
+<style>
+  /* 상태 색: 카드, 요약, 장애 목록에서 같은 색을 쓴다. 기준선은 상태 색과 겹치지 않는 회색이다. */
+  :root { --up: #2e7d32; --warn: #f9a825; --down: #c62828; --suspected: #6a1b9a; --unknown: #757575; --line: #1565c0; --threshold: #9e9e9e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #212121; background: #f5f5f5; height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+  header h1 { font-size: 18px; margin: 0; }
+  header nav { margin-left: auto; display: flex; gap: 6px; }
+  header nav a { padding: 3px 10px; border: 1px solid #bbb; border-radius: 4px; color: #333; text-decoration: none; }
+  header nav a.active { background: #333; color: #fff; border-color: #333; }
+  .alert { padding: 6px 16px; background: #fdecea; color: #b71c1c; border-bottom: 1px solid #f5c6cb; }
+  .summary { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  main { flex: 1; display: grid; grid-template-columns: 2fr 1fr; gap: 12px; padding: 12px 16px; min-height: 0; }
+  main.dim .left, main.dim aside { opacity: 0.45; }
+  .left { overflow-y: auto; }
+  h2 { font-size: 14px; margin: 8px 0 6px; }
+  h3 { font-size: 13px; margin: 10px 0 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+  .card { background: #fff; border-left: 5px solid var(--unknown); border-radius: 4px; padding: 6px 8px; }
+  .card.up { border-left-color: var(--up); } .card.warn { border-left-color: var(--warn); }
+  .card.down { border-left-color: var(--down); } .card.suspected { border-left-color: var(--suspected); }
+  .head { display: flex; justify-content: space-between; align-items: center; }
+  .reason { color: #555; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 3px; color: #fff; background: var(--unknown); font-size: 12px; }
+  .badge.up { background: var(--up); } .badge.warn { background: var(--warn); color: #212121; }
+  .badge.down { background: var(--down); } .badge.suspected { background: var(--suspected); }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+  figure { margin: 0; } figcaption, .axis { font-size: 11px; color: #757575; }
+  svg.chart { width: 100%; height: 40px; background: #fafafa; display: block; }
+  svg.chart polyline { fill: none; stroke: var(--line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  svg.chart circle { fill: var(--line); }
+  svg.chart line { stroke: var(--threshold); stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+  .nodata { height: 40px; background: #fafafa; color: #9e9e9e; display: flex; align-items: center; justify-content: center; font-size: 11px; }
+  aside { background: #fff; border-radius: 4px; padding: 6px 10px; overflow-y: auto; }
+  .incident { border-left: 4px solid var(--unknown); padding: 4px 8px; margin-bottom: 6px; background: #fafafa; }
+  .incident.warn { border-left-color: var(--warn); } .incident.down { border-left-color: var(--down); }
+  .incident .times, .incident .target { color: #555; font-size: 12px; }
+  details { font-size: 12px; } table.samples { border-collapse: collapse; font-size: 11px; }
+  table.samples td { padding: 0 6px 0 0; }
+  .none { color: #9e9e9e; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Monitoring Overview</h1>
+  <span>노드 {{.NodeCount}} · 서비스 {{.ServiceCount}} · 판정 {{if .HasState}}{{.StateTime}}{{else}}-{{end}}</span>
+  <nav>
+    {{range .Ranges}}<a href="{{.URL}}"{{if .Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
+    <a href="{{.RefreshLink.URL}}">{{.RefreshLink.Label}}</a>
+  </nav>
+</header>
+{{range .Alerts}}<div class="alert">{{.}}</div>
+{{end}}
+{{if .HasState}}
+<main{{if .Dim}} class="dim"{{end}}>
+  <section class="left">
+    <div class="summary">
+      서비스 {{range .ServiceSummary}}<span class="badge {{.Class}}">{{.Label}} {{.N}}</span>{{end}}
+      &nbsp;|&nbsp; 노드 {{range .NodeSummary}}<span class="badge {{.Class}}">{{.Label}} {{.N}}</span>{{end}}
+    </div>
+    <h2>서비스</h2>
+    <div class="grid">
+      {{range .Services}}
+      <article class="card {{.Class}}">
+        <div class="head"><b>{{.Name}}</b><span class="badge {{.Class}}">{{.Status}}</span></div>
+        <div class="reason">{{.Reason}}</div>
+        <div>CPU {{.CPU}} · 지연 {{.Latency}} · 메모리 {{.Memory}} · 정상 {{.Healthy}}/{{.Total}}</div>
+        {{if .Unhealthy}}<details><summary>정상이 아닌 인스턴스 {{len .Unhealthy}}개</summary>
+          {{range .Unhealthy}}<div>{{.Pod}} ({{.Node}}) {{.State}} {{.Probe}}</div>{{end}}
+        </details>{{end}}
+        <div class="charts">
+          <figure><figcaption>CPU (limit 대비 %)</figcaption>{{template "chart" .CPUChart}}</figure>
+          <figure><figcaption>응답 지연 (ms)</figcaption>{{template "chart" .LatencyChart}}</figure>
+        </div>
+      </article>
+      {{else}}<p class="none">서비스 없음</p>{{end}}
+    </div>
+    <h2>노드</h2>
+    <div class="grid">
+      {{range .Nodes}}
+      <article class="card {{.Class}}">
+        <div class="head"><b>{{.Name}}</b><span class="badge {{.Class}}">{{.Status}}</span></div>
+        <div class="reason">{{.Reason}}</div>
+        <div>CPU {{.CPU}} · 메모리 {{.Memory}} · Heartbeat {{.Heartbeat}}</div>
+        <div class="charts">
+          <figure><figcaption>CPU (%)</figcaption>{{template "chart" .CPUChart}}</figure>
+          <figure><figcaption>메모리 (%)</figcaption>{{template "chart" .MemoryChart}}</figure>
+        </div>
+      </article>
+      {{else}}<p class="none">노드 없음</p>{{end}}
+    </div>
+  </section>
+  <aside>
+    <h2>장애</h2>
+    <h3>발생 중 ({{len .Open}})</h3>
+    {{range .Open}}{{template "incident" .}}{{else}}<p class="none">없음</p>{{end}}
+    <h3>최근 복구 ({{len .Closed}})</h3>
+    {{range .Closed}}{{template "incident" .}}{{else}}<p class="none">없음</p>{{end}}
+  </aside>
+</main>
+{{else}}
+<main><p class="none">판정 정보 없음</p></main>
+{{end}}
+</body>
+</html>
+{{define "chart"}}{{if .Empty}}<div class="nodata">데이터 없음</div>{{else}}<svg class="chart" viewBox="0 0 200 48" preserveAspectRatio="none">
+{{if .HasLine}}<line x1="0" x2="200" y1="{{printf "%.1f" .LineY}}" y2="{{printf "%.1f" .LineY}}"/>{{end}}
+{{range .Lines}}<polyline points="{{.}}"/>{{end}}
+{{range .Dots}}<circle cx="{{printf "%.1f" .X}}" cy="{{printf "%.1f" .Y}}" r="1.5"/>{{end}}
+</svg>{{end}}<div class="axis">0 ~ {{printf "%g" .Max}}{{if .HasLine}} · 기준선 {{printf "%g" .Threshold}}{{end}}</div>{{end}}
+{{define "incident"}}<div class="incident {{.Class}}">
+  <div><span class="badge {{.Class}}">{{.Severity}}</span> {{.State}} · <b>{{.Title}}</b></div>
+  <div class="times">시작 {{.Started}} · 탐지 {{.Detected}}{{if .Recovered}} · 복구 {{.Recovered}}{{end}}</div>
+  <div class="target">대상 {{.Target}}{{if .Affected}} · 영향 {{range $i, $a := .Affected}}{{if $i}}, {{end}}{{$a}}{{end}}{{end}}</div>
+  <div>근거: {{.Evidence.Note}}{{if or .Evidence.Threshold .Evidence.Required}} ({{if .Evidence.Threshold}}기준 {{.Evidence.Threshold}}{{end}}{{if and .Evidence.Threshold .Evidence.Required}}, {{end}}{{.Evidence.Required}}){{end}}</div>
+  <details><summary>근거 샘플·복구 근거·변경 기록</summary>
+    {{template "samples" .Evidence}}
+    {{with .Recovery}}<div>복구 근거: {{.Note}}</div>{{template "samples" .}}{{end}}
+    {{range .Changes}}<div>{{.At}} <span class="badge {{.Class}}">{{.Severity}}</span> {{.Note}}</div>{{end}}
+  </details>
+</div>{{end}}
+{{define "samples"}}{{if .Samples}}<table class="samples">{{range .Samples}}<tr><td>{{.At}}</td><td>{{.Target}}</td><td>{{.Value}}</td><td>{{.Result}}</td></tr>{{end}}</table>{{end}}{{end}}

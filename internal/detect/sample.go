@@ -80,11 +80,34 @@ type sampleKey struct {
 	pod  string
 }
 
-// cpuMax는 Pod 하나의 컨테이너별 limit 대비 CPU 사용률 중 가장 높은 값을 고르는 중간 값이다.
-type cpuMax struct {
-	max     float64
-	count   int  // limit이 있고 CPU 값도 있는 컨테이너 수
-	missing bool // limit이 있는데 CPU 값이 빈 컨테이너가 있음
+// PodCPUPercent는 같은 보고에 담긴 Pod 하나의 컨테이너 행으로 Pod CPU 사용률(limit 대비 %)을 구한다.
+// limit이 있는 컨테이너마다 사용량 ÷ limit × 100을 구해 가장 높은 값을 쓴다.
+// limit은 컨테이너마다 걸리므로 합이 아니라 가장 높은 비율로 정한다.
+// limit이 있는 컨테이너가 없거나, 그중 하나라도 CPU 값이 비어 있으면 nil이다
+// (일부 컨테이너만 보고 정한 값은 실제보다 작을 수 있다).
+// Dashboard도 판정과 같은 값을 보여 주기 위해 이 함수를 쓴다.
+func PodCPUPercent(containers []*detpb.ContainerRow) *float64 {
+	var highest float64
+	count := 0 // limit이 있고 CPU 값도 있는 컨테이너 수
+	for _, c := range containers {
+		// limit이 없는 컨테이너는 비율을 낼 수 없으므로 뺀다. limit이 0 이하인 값도 limit 없음으로 본다.
+		limit := c.GetCpuLimitMillicores()
+		if c.CpuLimitMillicores == nil || limit <= 0 {
+			continue
+		}
+		if c.CpuMillicores == nil {
+			return nil
+		}
+		ratio := c.GetCpuMillicores() / limit * 100
+		if count == 0 || ratio > highest {
+			highest = ratio
+		}
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	return &highest
 }
 
 // buildSamples는 조회 응답을 대상별 샘플로 정리한다.
@@ -127,32 +150,13 @@ func buildSamples(resp *detpb.QueryResponse, namespaces []string) samples {
 		keys = append(keys, k)
 	}
 
-	cpus := map[sampleKey]*cpuMax{}
+	containers := map[sampleKey][]*detpb.ContainerRow{}
 	for _, c := range resp.GetContainers() {
 		k := sampleKey{node: c.GetNode(), at: c.GetObservedAt().AsTime().UnixNano(), pod: c.GetNamespace() + "/" + c.GetPod()}
 		if byKey[k] == nil {
 			continue // 판정 대상이 아닌 Pod
 		}
-		// limit이 없는 컨테이너는 비율을 낼 수 없으므로 뺀다. limit이 0 이하인 값도 limit 없음으로 본다.
-		limit := c.GetCpuLimitMillicores()
-		if c.CpuLimitMillicores == nil || limit <= 0 {
-			continue
-		}
-		m := cpus[k]
-		if m == nil {
-			m = &cpuMax{}
-			cpus[k] = m
-		}
-		if c.CpuMillicores == nil {
-			m.missing = true
-			continue
-		}
-		// limit은 컨테이너마다 걸리므로 Pod 값은 합이 아니라 가장 높은 비율로 정한다.
-		ratio := c.GetCpuMillicores() / limit * 100
-		if m.count == 0 || ratio > m.max {
-			m.max = ratio
-		}
-		m.count++
+		containers[k] = append(containers[k], c)
 	}
 
 	for _, p := range resp.GetProbes() {
@@ -165,11 +169,7 @@ func buildSamples(resp *detpb.QueryResponse, namespaces []string) samples {
 
 	for _, k := range keys {
 		ps := byKey[k]
-		// 일부 컨테이너만 보고 정한 값은 실제보다 작을 수 있으므로 비운다. limit이 있는 컨테이너가 없어도 비운다.
-		if m := cpus[k]; m != nil && m.count > 0 && !m.missing {
-			v := m.max
-			ps.CPUPercent = &v
-		}
+		ps.CPUPercent = PodCPUPercent(containers[k])
 		s.pods[ps.Pod] = append(s.pods[ps.Pod], *ps)
 	}
 
