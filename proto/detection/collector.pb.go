@@ -564,18 +564,19 @@ func (x *PodRow) GetTxBps() float64 {
 }
 
 type ContainerRow struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ObservedAt    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
-	Node          string                 `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
-	Namespace     string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Pod           string                 `protobuf:"bytes,4,opt,name=pod,proto3" json:"pod,omitempty"`
-	Service       string                 `protobuf:"bytes,5,opt,name=service,proto3" json:"service,omitempty"`
-	Name          string                 `protobuf:"bytes,6,opt,name=name,proto3" json:"name,omitempty"`
-	ContainerId   string                 `protobuf:"bytes,7,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
-	CpuMillicores *float64               `protobuf:"fixed64,8,opt,name=cpu_millicores,json=cpuMillicores,proto3,oneof" json:"cpu_millicores,omitempty"`
-	MemoryBytes   *uint64                `protobuf:"varint,9,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	ObservedAt         *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	Node               string                 `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
+	Namespace          string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Pod                string                 `protobuf:"bytes,4,opt,name=pod,proto3" json:"pod,omitempty"`
+	Service            string                 `protobuf:"bytes,5,opt,name=service,proto3" json:"service,omitempty"`
+	Name               string                 `protobuf:"bytes,6,opt,name=name,proto3" json:"name,omitempty"`
+	ContainerId        string                 `protobuf:"bytes,7,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	CpuMillicores      *float64               `protobuf:"fixed64,8,opt,name=cpu_millicores,json=cpuMillicores,proto3,oneof" json:"cpu_millicores,omitempty"`
+	MemoryBytes        *uint64                `protobuf:"varint,9,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`
+	CpuLimitMillicores *float64               `protobuf:"fixed64,10,opt,name=cpu_limit_millicores,json=cpuLimitMillicores,proto3,oneof" json:"cpu_limit_millicores,omitempty"` // 비어 있으면 limit 없음
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ContainerRow) Reset() {
@@ -667,6 +668,13 @@ func (x *ContainerRow) GetCpuMillicores() float64 {
 func (x *ContainerRow) GetMemoryBytes() uint64 {
 	if x != nil && x.MemoryBytes != nil {
 		return *x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *ContainerRow) GetCpuLimitMillicores() float64 {
+	if x != nil && x.CpuLimitMillicores != nil {
+		return *x.CpuLimitMillicores
 	}
 	return 0
 }
@@ -1168,7 +1176,7 @@ const file_detection_collector_proto_rawDesc = "" +
 	"\t_rx_bytesB\v\n" +
 	"\t_tx_bytesB\t\n" +
 	"\a_rx_bpsB\t\n" +
-	"\a_tx_bps\"\xd8\x02\n" +
+	"\a_tx_bps\"\xa8\x03\n" +
 	"\fContainerRow\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12\x12\n" +
@@ -1179,9 +1187,12 @@ const file_detection_collector_proto_rawDesc = "" +
 	"\x04name\x18\x06 \x01(\tR\x04name\x12!\n" +
 	"\fcontainer_id\x18\a \x01(\tR\vcontainerId\x12*\n" +
 	"\x0ecpu_millicores\x18\b \x01(\x01H\x00R\rcpuMillicores\x88\x01\x01\x12&\n" +
-	"\fmemory_bytes\x18\t \x01(\x04H\x01R\vmemoryBytes\x88\x01\x01B\x11\n" +
+	"\fmemory_bytes\x18\t \x01(\x04H\x01R\vmemoryBytes\x88\x01\x01\x125\n" +
+	"\x14cpu_limit_millicores\x18\n" +
+	" \x01(\x01H\x02R\x12cpuLimitMillicores\x88\x01\x01B\x11\n" +
 	"\x0f_cpu_millicoresB\x0f\n" +
-	"\r_memory_bytes\"\xb0\x03\n" +
+	"\r_memory_bytesB\x17\n" +
+	"\x15_cpu_limit_millicores\"\xb0\x03\n" +
 	"\bProbeRow\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12\x12\n" +

@@ -75,8 +75,9 @@ message PodNetwork {
 message ContainerMetrics {
   string name = 1;
   string container_id = 2;
-  optional double cpu_millicores = 3;  // cgroup cpu.stat
-  optional uint64 memory_bytes = 4;    // cgroup memory.current
+  optional double cpu_millicores = 3;        // cgroup cpu.stat
+  optional uint64 memory_bytes = 4;          // cgroup memory.current
+  optional double cpu_limit_millicores = 5;  // Pod spec resources.limits.cpu, limit이 없으면 비움(missing 없음)
 }
 
 enum ProbeProtocol {

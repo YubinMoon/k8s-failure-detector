@@ -23,7 +23,7 @@ type DetectorConfig struct {
 
 	NodeCPUHighPercent    float64 // 노드 CPU 사용률 기준 % (기본 90)
 	NodeMemoryHighPercent float64 // 노드 메모리 사용률 기준 % (기본 90)
-	PodCPUHighMillicores  float64 // Pod CPU(컨테이너 합) 기준 millicores (기본 150)
+	PodCPUHighPercent     float64 // Pod CPU 사용률(컨테이너 limit 대비) 기준 % (기본 80)
 	ProbeLatencyHighMs    float64 // 헬스체크 지연 기준 ms (기본 100)
 	NodeRTTHighMs         float64 // 노드 사이 TCP 연결 시간 기준 ms (기본 50)
 
@@ -61,7 +61,7 @@ func LoadDetector(getenv func(string) string) (DetectorConfig, error) {
 		RecoverCount:          l.num("RECOVER_COUNT", 3),
 		NodeCPUHighPercent:    l.float("NODE_CPU_HIGH_PERCENT", 90),
 		NodeMemoryHighPercent: l.float("NODE_MEMORY_HIGH_PERCENT", 90),
-		PodCPUHighMillicores:  l.float("POD_CPU_HIGH_MILLICORES", 150),
+		PodCPUHighPercent:     l.float("POD_CPU_HIGH_PERCENT", 80),
 		ProbeLatencyHighMs:    l.float("PROBE_LATENCY_HIGH_MS", 100),
 		NodeRTTHighMs:         l.float("NODE_RTT_HIGH_MS", 50),
 		IncidentHistory:       l.num("INCIDENT_HISTORY", 100),
@@ -91,7 +91,7 @@ func LoadDetector(getenv func(string) string) (DetectorConfig, error) {
 	percent := func(f float64) bool { return f >= 1 && f <= 100 }
 	l.check(percent(c.NodeCPUHighPercent), "NODE_CPU_HIGH_PERCENT", "1~100")
 	l.check(percent(c.NodeMemoryHighPercent), "NODE_MEMORY_HIGH_PERCENT", "1~100")
-	l.check(c.PodCPUHighMillicores > 0, "POD_CPU_HIGH_MILLICORES", "0보다 커야 한다")
+	l.check(percent(c.PodCPUHighPercent), "POD_CPU_HIGH_PERCENT", "1~100")
 	l.check(c.ProbeLatencyHighMs > 0, "PROBE_LATENCY_HIGH_MS", "0보다 커야 한다")
 	l.check(c.NodeRTTHighMs > 0, "NODE_RTT_HIGH_MS", "0보다 커야 한다")
 	l.check(c.IncidentHistory >= 1 && c.IncidentHistory <= 10000, "INCIDENT_HISTORY", "1~10000")

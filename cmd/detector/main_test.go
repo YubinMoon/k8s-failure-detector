@@ -168,7 +168,7 @@ func TestToProtoEmptyValues(t *testing.T) {
 func TestToProtoValues(t *testing.T) {
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	limit, value := 150.0, 0.0
-	ev := detect.Evidence{Source: "cgroup", Metric: "pod_cpu_millicores", Threshold: &limit, Required: 3, Note: "n",
+	ev := detect.Evidence{Source: "cgroup", Metric: "pod_cpu_limit_percent", Threshold: &limit, Required: 3, Note: "n",
 		Samples: []detect.EvidenceSample{{ObservedAt: at, Target: "shop/cart-1", Value: &value, Result: "ok"}}}
 	st := toProto(detect.State{
 		GeneratedAt: at,

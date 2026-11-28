@@ -156,7 +156,8 @@ func podMetrics(info kube.PodInfo, podDir string, dirErr error, hostProc string,
 	}
 
 	for _, c := range info.Containers {
-		cm := &pb.ContainerMetrics{Name: c.Name, ContainerId: c.ID}
+		// CPU limit은 Kubernetes API 값이라 cgroup을 읽지 못해도 채운다.
+		cm := &pb.ContainerMetrics{Name: c.Name, ContainerId: c.ID, CpuLimitMillicores: c.CPULimit}
 		m.Containers = append(m.Containers, cm)
 		target := cmp.Or(c.ID, pod+"/"+c.Name)
 

@@ -20,7 +20,7 @@ const (
 type point struct {
 	At     time.Time
 	Target string   // Pod, 노드, 경로
-	Value  *float64 // 측정값 (ms, millicores, %)
+	Value  *float64 // 측정값 (ms, %)
 	Result string   // 결과 분류 (ok, timeout 등)
 	Mark   mark
 }
@@ -151,7 +151,7 @@ type instance struct {
 	State     string
 	Last      podSample // 헬스체크 결과가 있는 가장 최근 샘플. 관측 불가이면 비어 있다
 	avail     judgment  // 4.2 헬스체크 결과
-	cpu       judgment  // 4.1 Pod CPU
+	cpu       judgment  // 4.1 Pod CPU 사용률(limit 대비)
 	latency   judgment  // 4.3 헬스체크 지연
 }
 
@@ -172,7 +172,7 @@ func (e *Engine) instances(s samples, down map[string]bool, now time.Time) map[s
 						continue
 					}
 					avail = append(avail, availPoint(ps))
-					cpu = append(cpu, overPoint(ps.At, ps.Pod, ps.CPU, e.cfg.PodCPUHighMillicores))
+					cpu = append(cpu, overPoint(ps.At, ps.Pod, ps.CPUPercent, e.cfg.PodCPUHighPercent))
 					lat = append(lat, latencyPoint(ps, e.cfg.ProbeLatencyHighMs))
 					if ps.Result != "" {
 						in.Last = ps
@@ -228,8 +228,8 @@ func (e *Engine) checkServices(insts map[string][]instance, now time.Time) {
 		list := insts[id]
 		e.checkAvailability(id, list, now)
 		e.checkPerInstance(id, list, instanceRule{
-			rule: RuleCPUHigh, source: "cgroup", metric: "pod_cpu_millicores", limit: e.cfg.PodCPUHighMillicores,
-			label: "Pod CPU", unit: "m", title: "CPU 과부하",
+			rule: RuleCPUHigh, source: "cgroup", metric: "pod_cpu_limit_percent", limit: e.cfg.PodCPUHighPercent,
+			label: "Pod CPU 사용률(limit 대비)", unit: "%", title: "CPU 과부하",
 			pick: func(in instance) judgment { return in.cpu },
 		}, now)
 		e.checkPerInstance(id, list, instanceRule{

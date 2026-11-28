@@ -321,6 +321,7 @@ func TestReportValidationRejects(t *testing.T) {
 		{"interface.rx_bps", func(r *pb.Report, v float64) { r.NodeMetrics.Network[0].RxBps = proto.Float64(v) }},
 		{"pod.network.tx_bps", func(r *pb.Report, v float64) { r.Pods[0].Network.TxBps = proto.Float64(v) }},
 		{"container.cpu_millicores", func(r *pb.Report, v float64) { r.Pods[0].Containers[0].CpuMillicores = proto.Float64(v) }},
+		{"container.cpu_limit_millicores", func(r *pb.Report, v float64) { r.Pods[0].Containers[0].CpuLimitMillicores = proto.Float64(v) }},
 		{"probe.latency_ms", func(r *pb.Report, v float64) { r.Probes[0].LatencyMs = proto.Float64(v) }},
 		{"node_probe.tcp.latency_ms", func(r *pb.Report, v float64) { r.NodeProbes[0].Tcp.LatencyMs = proto.Float64(v) }},
 		{"node_probe.grpc.latency_ms", func(r *pb.Report, v float64) { r.NodeProbes[0].Grpc.LatencyMs = proto.Float64(v) }},

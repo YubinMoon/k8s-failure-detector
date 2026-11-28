@@ -9,7 +9,9 @@ import (
 func TestBuildSamplesGroupsPodRows(t *testing.T) {
 	var f fixture
 	f.report("node-a", at(0), f64(30), f64(40))
-	f.pod("node-a", at(0), podIn{pod: "cart-1", svc: "cartservice", cpu: []*float64{f64(10), f64(20)}, latency: f64(3)})
+	// 10m/100m = 10%, 30m/200m = 15% → 가장 높은 15%
+	f.pod("node-a", at(0), podIn{pod: "cart-1", svc: "cartservice", latency: f64(3),
+		ctrs: []ctrIn{{cpu: f64(10), limit: f64(100)}, {cpu: f64(30), limit: f64(200)}}})
 	f.pod("node-a", at(0), podIn{pod: "front-1", svc: "frontend", result: timeoutResult, notReady: true})
 
 	s := buildSamples(&f.resp, nil)
@@ -25,8 +27,8 @@ func TestBuildSamplesGroupsPodRows(t *testing.T) {
 	if got.Result != "ok" || got.Latency == nil || *got.Latency != 3 {
 		t.Errorf("헬스체크 값이 다르다: result=%q latency=%v", got.Result, got.Latency)
 	}
-	if got.CPU == nil || *got.CPU != 30 {
-		t.Errorf("Pod CPU = %v, 기대 30 (컨테이너 합)", got.CPU)
+	if got.CPUPercent == nil || *got.CPUPercent != 15 {
+		t.Errorf("Pod CPU 사용률 = %v, 기대 15 (컨테이너 중 가장 높은 limit 대비 비율)", got.CPUPercent)
 	}
 
 	front := s.pods["shop/front-1"][0]
@@ -40,16 +42,44 @@ func TestBuildSamplesGroupsPodRows(t *testing.T) {
 	}
 }
 
-// 컨테이너 하나라도 CPU 값이 비면 Pod CPU도 비운다(일부만 더한 값은 실제보다 작다).
-func TestBuildSamplesPartialContainerCPU(t *testing.T) {
+// limit이 없는 컨테이너는 빼고, limit이 있는 컨테이너의 CPU 값이 비거나 limit이 있는 컨테이너가 없으면 비운다.
+func TestBuildSamplesCPUPercent(t *testing.T) {
+	tests := []struct {
+		name string
+		ctrs []ctrIn
+		want *float64
+	}{
+		{"limit 없는 컨테이너는 뺌", []ctrIn{{cpu: f64(50), limit: f64(100)}, {cpu: f64(900)}}, f64(50)},
+		{"limit 있는 컨테이너 CPU가 비면 비움", []ctrIn{{cpu: f64(10), limit: f64(200)}, {limit: f64(200)}}, nil},
+		{"limit 없는 컨테이너만 있으면 비움", []ctrIn{{cpu: f64(10)}}, nil},
+		{"limit 없는 컨테이너의 빈 CPU는 상관없음", []ctrIn{{cpu: f64(20), limit: f64(200)}, {}}, f64(10)},
+		{"limit 0은 limit 없음으로 봄", []ctrIn{{cpu: f64(20), limit: f64(0)}}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var f fixture
+			f.report("node-a", at(0), nil, nil)
+			f.pod("node-a", at(0), podIn{pod: "cart-1", svc: "cartservice", ctrs: tt.ctrs})
+			got := buildSamples(&f.resp, nil).pods["shop/cart-1"][0].CPUPercent
+			if (got == nil) != (tt.want == nil) || (got != nil && *got != *tt.want) {
+				t.Errorf("Pod CPU 사용률 = %v, 기대 %v", deref(got), deref(tt.want))
+			}
+		})
+	}
+}
+
+func deref(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// 노드 값이 비어 있으면 0으로 채우지 않는다.
+func TestBuildSamplesEmptyNodeValues(t *testing.T) {
 	var f fixture
 	f.report("node-a", at(0), nil, nil)
-	f.pod("node-a", at(0), podIn{pod: "cart-1", svc: "cartservice", cpu: []*float64{f64(10), nil}})
-
 	s := buildSamples(&f.resp, nil)
-	if cpu := s.pods["shop/cart-1"][0].CPU; cpu != nil {
-		t.Errorf("Pod CPU = %v, 기대 nil", *cpu)
-	}
 	if n := s.nodes["node-a"][0]; n.CPU != nil || n.Memory != nil {
 		t.Errorf("비어 있는 노드 값을 0으로 채우면 안 된다: %+v", n)
 	}

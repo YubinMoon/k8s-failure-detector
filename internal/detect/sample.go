@@ -21,7 +21,9 @@ type podSample struct {
 	Ready   bool     // Kubernetes API
 	Result  string   // 헬스체크 결과(ok, timeout 등). 헬스체크 행이 없으면 ""
 	Latency *float64 // 헬스체크 지연 ms. 결과가 ok일 때만 있다
-	CPU     *float64 // 컨테이너 CPU 합 millicores. 컨테이너 하나라도 값이 없으면 nil
+	// CPUPercent는 limit이 있는 컨테이너 중 가장 높은 limit 대비 CPU 사용률(%)이다.
+	// limit이 있는 컨테이너가 없거나, 그중 하나라도 CPU 값이 없으면 nil이다.
+	CPUPercent *float64
 }
 
 // nodeSample은 보고 1건의 노드 리소스 값이다. 값이 없으면 nil이다.
@@ -78,11 +80,11 @@ type sampleKey struct {
 	pod  string
 }
 
-// cpuSum은 Pod 하나의 컨테이너 CPU를 더하는 중간 값이다.
-type cpuSum struct {
-	total   float64
-	count   int
-	missing bool // 값이 빈 컨테이너가 있음
+// cpuMax는 Pod 하나의 컨테이너별 limit 대비 CPU 사용률 중 가장 높은 값을 고르는 중간 값이다.
+type cpuMax struct {
+	max     float64
+	count   int  // limit이 있고 CPU 값도 있는 컨테이너 수
+	missing bool // limit이 있는데 CPU 값이 빈 컨테이너가 있음
 }
 
 // buildSamples는 조회 응답을 대상별 샘플로 정리한다.
@@ -105,7 +107,7 @@ func buildSamples(resp *detpb.QueryResponse, namespaces []string) samples {
 		}
 	}
 
-	// 1) Pod 행으로 샘플 틀을 만든다. 2) 같은 보고의 컨테이너 CPU를 더한다. 3) 헬스체크 결과를 붙인다.
+	// 1) Pod 행으로 샘플 틀을 만든다. 2) 같은 보고의 컨테이너 CPU 사용률을 구한다. 3) 헬스체크 결과를 붙인다.
 	byKey := map[sampleKey]*podSample{}
 	var keys []sampleKey // 응답 순서를 지키기 위한 목록
 	for _, p := range resp.GetPods() {
@@ -125,23 +127,32 @@ func buildSamples(resp *detpb.QueryResponse, namespaces []string) samples {
 		keys = append(keys, k)
 	}
 
-	sums := map[sampleKey]*cpuSum{}
+	cpus := map[sampleKey]*cpuMax{}
 	for _, c := range resp.GetContainers() {
 		k := sampleKey{node: c.GetNode(), at: c.GetObservedAt().AsTime().UnixNano(), pod: c.GetNamespace() + "/" + c.GetPod()}
 		if byKey[k] == nil {
 			continue // 판정 대상이 아닌 Pod
 		}
-		sum := sums[k]
-		if sum == nil {
-			sum = &cpuSum{}
-			sums[k] = sum
+		// limit이 없는 컨테이너는 비율을 낼 수 없으므로 뺀다. limit이 0 이하인 값도 limit 없음으로 본다.
+		limit := c.GetCpuLimitMillicores()
+		if c.CpuLimitMillicores == nil || limit <= 0 {
+			continue
 		}
-		sum.count++
+		m := cpus[k]
+		if m == nil {
+			m = &cpuMax{}
+			cpus[k] = m
+		}
 		if c.CpuMillicores == nil {
-			sum.missing = true
-		} else {
-			sum.total += c.GetCpuMillicores()
+			m.missing = true
+			continue
 		}
+		// limit은 컨테이너마다 걸리므로 Pod 값은 합이 아니라 가장 높은 비율로 정한다.
+		ratio := c.GetCpuMillicores() / limit * 100
+		if m.count == 0 || ratio > m.max {
+			m.max = ratio
+		}
+		m.count++
 	}
 
 	for _, p := range resp.GetProbes() {
@@ -154,10 +165,10 @@ func buildSamples(resp *detpb.QueryResponse, namespaces []string) samples {
 
 	for _, k := range keys {
 		ps := byKey[k]
-		// 일부 컨테이너만 더한 값은 실제보다 작으므로 비운다. 컨테이너가 없어도 비운다.
-		if sum := sums[k]; sum != nil && sum.count > 0 && !sum.missing {
-			total := sum.total
-			ps.CPU = &total
+		// 일부 컨테이너만 보고 정한 값은 실제보다 작을 수 있으므로 비운다. limit이 있는 컨테이너가 없어도 비운다.
+		if m := cpus[k]; m != nil && m.count > 0 && !m.missing {
+			v := m.max
+			ps.CPUPercent = &v
 		}
 		s.pods[ps.Pod] = append(s.pods[ps.Pod], *ps)
 	}

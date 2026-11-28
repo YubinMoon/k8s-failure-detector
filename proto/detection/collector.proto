@@ -81,6 +81,7 @@ message ContainerRow {
   string container_id = 7;
   optional double cpu_millicores = 8;
   optional uint64 memory_bytes = 9;
+  optional double cpu_limit_millicores = 10;  // 비어 있으면 limit 없음
 }
 
 message ProbeRow {

@@ -813,13 +813,14 @@ func (x *PodNetwork) GetTxBps() float64 {
 }
 
 type ContainerMetrics struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	ContainerId   string                 `protobuf:"bytes,2,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
-	CpuMillicores *float64               `protobuf:"fixed64,3,opt,name=cpu_millicores,json=cpuMillicores,proto3,oneof" json:"cpu_millicores,omitempty"` // cgroup cpu.stat
-	MemoryBytes   *uint64                `protobuf:"varint,4,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`        // cgroup memory.current
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Name               string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	ContainerId        string                 `protobuf:"bytes,2,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	CpuMillicores      *float64               `protobuf:"fixed64,3,opt,name=cpu_millicores,json=cpuMillicores,proto3,oneof" json:"cpu_millicores,omitempty"`                  // cgroup cpu.stat
+	MemoryBytes        *uint64                `protobuf:"varint,4,opt,name=memory_bytes,json=memoryBytes,proto3,oneof" json:"memory_bytes,omitempty"`                         // cgroup memory.current
+	CpuLimitMillicores *float64               `protobuf:"fixed64,5,opt,name=cpu_limit_millicores,json=cpuLimitMillicores,proto3,oneof" json:"cpu_limit_millicores,omitempty"` // Pod spec resources.limits.cpu, limit이 없으면 비움(missing 없음)
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ContainerMetrics) Reset() {
@@ -876,6 +877,13 @@ func (x *ContainerMetrics) GetCpuMillicores() float64 {
 func (x *ContainerMetrics) GetMemoryBytes() uint64 {
 	if x != nil && x.MemoryBytes != nil {
 		return *x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *ContainerMetrics) GetCpuLimitMillicores() float64 {
+	if x != nil && x.CpuLimitMillicores != nil {
+		return *x.CpuLimitMillicores
 	}
 	return 0
 }
@@ -1350,14 +1358,16 @@ const file_agent_collector_proto_rawDesc = "" +
 	"\t_rx_bytesB\v\n" +
 	"\t_tx_bytesB\t\n" +
 	"\a_rx_bpsB\t\n" +
-	"\a_tx_bps\"\xc1\x01\n" +
+	"\a_tx_bps\"\x91\x02\n" +
 	"\x10ContainerMetrics\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fcontainer_id\x18\x02 \x01(\tR\vcontainerId\x12*\n" +
 	"\x0ecpu_millicores\x18\x03 \x01(\x01H\x00R\rcpuMillicores\x88\x01\x01\x12&\n" +
-	"\fmemory_bytes\x18\x04 \x01(\x04H\x01R\vmemoryBytes\x88\x01\x01B\x11\n" +
+	"\fmemory_bytes\x18\x04 \x01(\x04H\x01R\vmemoryBytes\x88\x01\x01\x125\n" +
+	"\x14cpu_limit_millicores\x18\x05 \x01(\x01H\x02R\x12cpuLimitMillicores\x88\x01\x01B\x11\n" +
 	"\x0f_cpu_millicoresB\x0f\n" +
-	"\r_memory_bytes\"\xdc\x02\n" +
+	"\r_memory_bytesB\x17\n" +
+	"\x15_cpu_limit_millicores\"\xdc\x02\n" +
 	"\x05Probe\x12\x1d\n" +
 	"\n" +
 	"target_pod\x18\x01 \x01(\tR\ttargetPod\x12\x18\n" +

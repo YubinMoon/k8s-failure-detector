@@ -70,8 +70,9 @@ func TestNodeMemoryHigh(t *testing.T) {
 func TestServiceCPUHighSurvivesPodChange(t *testing.T) {
 	e := NewEngine(testConfig(), nil, nil)
 	var f fixture
-	hot := podIn{pod: "cart-1", svc: "cartservice", cpu: []*float64{f64(120), f64(60)}} // 합 180m ≥ 150m
-	fresh := podIn{pod: "cart-2", svc: "cartservice"}                                   // 10m
+	// 180m/200m = 90% ≥ 80%. limit 없는 두 번째 컨테이너는 판정에서 빠진다.
+	hot := podIn{pod: "cart-1", svc: "cartservice", ctrs: []ctrIn{{cpu: f64(180), limit: f64(200)}, {cpu: f64(5)}}}
+	fresh := podIn{pod: "cart-2", svc: "cartservice"} // 10m/200m = 5%
 	const target = "service:shop/cartservice"
 	var st State
 	for sec := 0; sec <= 10; sec += 5 {
@@ -79,8 +80,12 @@ func TestServiceCPUHighSurvivesPodChange(t *testing.T) {
 		st = e.evaluate(&f.resp, at(sec))
 	}
 	inc := findIncident(st, RuleCPUHigh, target)
-	if inc == nil || inc.State != Firing || inc.Evidence.Source != "cgroup" {
+	if inc == nil || inc.State != Firing || inc.Evidence.Source != "cgroup" ||
+		inc.Evidence.Metric != "pod_cpu_limit_percent" || *inc.Evidence.Threshold != 80 {
 		t.Fatalf("서비스 CPU 장애가 열리지 않았다: %+v", inc)
+	}
+	if v := inc.Evidence.Samples[0].Value; v == nil || *v != 90 {
+		t.Errorf("근거 샘플 값 = %v, 기대 90 (%%)", deref(v))
 	}
 	if !slices.Contains(inc.Affected, "node:node-a") || !slices.Contains(inc.Affected, target) {
 		t.Errorf("영향 대상에 서비스와 노드가 있어야 한다: %v", inc.Affected)
@@ -103,5 +108,16 @@ func TestServiceCPUHighSurvivesPodChange(t *testing.T) {
 	}
 	if n := len(st.Incidents); n != 1 {
 		t.Errorf("장애 %d개, 기대 1개 (Pod별로 열지 않음)", n)
+	}
+}
+
+// CPU limit이 없는 Pod는 사용량이 커도 서비스 CPU 규칙으로 판정하지 않는다.
+func TestServiceCPUNoLimitNotJudged(t *testing.T) {
+	e := NewEngine(testConfig(), nil, nil)
+	var f fixture
+	busy := podIn{pod: "load-1", svc: "loadgenerator", ctrs: []ctrIn{{cpu: f64(2000)}}}
+	st := run(e, &f, 0, 20, nodeIn{name: "node-a", pods: []podIn{busy}})
+	if inc := findIncident(st, RuleCPUHigh, "service:shop/loadgenerator"); inc != nil {
+		t.Errorf("limit 없는 Pod에 CPU 장애가 열렸다: %+v", inc)
 	}
 }

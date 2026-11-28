@@ -1054,7 +1054,7 @@ func (x *IncidentChange) GetNote() string {
 type Evidence struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Source        string                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`               // agent_probe, cgroup, procfs, kubernetes_api, heartbeat, node_probe
-	Metric        string                 `protobuf:"bytes,2,opt,name=metric,proto3" json:"metric,omitempty"`               // 예: pod_cpu_millicores, probe_result, probe_latency_ms, tcp_latency_ms
+	Metric        string                 `protobuf:"bytes,2,opt,name=metric,proto3" json:"metric,omitempty"`               // 예: pod_cpu_limit_percent, probe_result, probe_latency_ms, tcp_latency_ms
 	Threshold     *float64               `protobuf:"fixed64,3,opt,name=threshold,proto3,oneof" json:"threshold,omitempty"` // 기준값, 결과 분류로 판정하는 규칙은 비움
 	Required      *uint32                `protobuf:"varint,4,opt,name=required,proto3,oneof" json:"required,omitempty"`    // 필요한 연속 샘플 수, 시간으로 판정하는 Heartbeat 규칙은 비움
 	Note          string                 `protobuf:"bytes,5,opt,name=note,proto3" json:"note,omitempty"`                   // 판정 이유

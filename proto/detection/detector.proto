@@ -135,7 +135,7 @@ message IncidentChange {
 
 message Evidence {
   string source = 1;              // agent_probe, cgroup, procfs, kubernetes_api, heartbeat, node_probe
-  string metric = 2;              // 예: pod_cpu_millicores, probe_result, probe_latency_ms, tcp_latency_ms
+  string metric = 2;              // 예: pod_cpu_limit_percent, probe_result, probe_latency_ms, tcp_latency_ms
   optional double threshold = 3;  // 기준값, 결과 분류로 판정하는 규칙은 비움
   optional uint32 required = 4;   // 필요한 연속 샘플 수, 시간으로 판정하는 Heartbeat 규칙은 비움
   string note = 5;                // 판정 이유

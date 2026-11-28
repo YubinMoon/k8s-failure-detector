@@ -235,7 +235,7 @@ func queryPods(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*det
 
 func queryContainers(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*detpb.ContainerRow, error) {
 	query := `SELECT observed_at, node, namespace, pod, service, name, container_id,
-		cpu_millicores, memory_bytes
+		cpu_millicores, memory_bytes, cpu_limit_millicores
 		FROM containers ` + cond
 
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -249,25 +249,26 @@ func queryContainers(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 		var (
 			obsNS                                        int64
 			node, namespace, pod, svc, name, containerID string
-			cpuMillicores                                sql.NullFloat64
+			cpuMillicores, cpuLimit                      sql.NullFloat64
 			memBytes                                     sql.NullInt64
 		)
 		if err := rows.Scan(
 			&obsNS, &node, &namespace, &pod, &svc, &name, &containerID,
-			&cpuMillicores, &memBytes,
+			&cpuMillicores, &memBytes, &cpuLimit,
 		); err != nil {
 			return nil, fmt.Errorf("query containers: %w", err)
 		}
 		out = append(out, &detpb.ContainerRow{
-			ObservedAt:    nsToTimestamp(obsNS),
-			Node:          node,
-			Namespace:     namespace,
-			Pod:           pod,
-			Service:       svc,
-			Name:          name,
-			ContainerId:   containerID,
-			CpuMillicores: nullFloat64(cpuMillicores),
-			MemoryBytes:   nullUint64(memBytes),
+			ObservedAt:         nsToTimestamp(obsNS),
+			Node:               node,
+			Namespace:          namespace,
+			Pod:                pod,
+			Service:            svc,
+			Name:               name,
+			ContainerId:        containerID,
+			CpuMillicores:      nullFloat64(cpuMillicores),
+			MemoryBytes:        nullUint64(memBytes),
+			CpuLimitMillicores: nullFloat64(cpuLimit),
 		})
 	}
 	if err := rows.Err(); err != nil {

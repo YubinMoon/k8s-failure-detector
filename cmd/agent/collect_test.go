@@ -57,11 +57,13 @@ func tree(t *testing.T, usageUsec uint64, memory, iface string) (podDir, hostPro
 	return podDir, hostProc
 }
 
+// podInfo는 CPU limit 200m인 컨테이너 하나가 있는 Pod다.
 func podInfo(containerID string, hostNetwork bool) kube.PodInfo {
+	limit := 200.0
 	return kube.PodInfo{
 		Namespace: "boutique", Name: "cart-1", UID: "uid-1", Service: "cart", Workload: "Deployment/cart",
 		Phase: "Running", Ready: true, Restarts: 3, HostNetwork: hostNetwork,
-		Containers: []kube.Container{{Name: "server", ID: containerID}},
+		Containers: []kube.Container{{Name: "server", ID: containerID, CPULimit: &limit}},
 	}
 }
 
@@ -102,7 +104,7 @@ func TestPodMetricsRates(t *testing.T) {
 		t.Errorf("API 필드 = %v", m)
 	}
 	c := m.Containers[0]
-	if c.Name != "server" || c.ContainerId != ctrID || c.CpuMillicores != nil || c.GetMemoryBytes() != 11862016 {
+	if c.Name != "server" || c.ContainerId != ctrID || c.CpuMillicores != nil || c.GetMemoryBytes() != 11862016 || c.GetCpuLimitMillicores() != 200 {
 		t.Errorf("첫 샘플 컨테이너 = %v", c)
 	}
 	if n := m.Network; n == nil || n.GetRxBytes() != 1000 || n.GetTxBytes() != 2000 || n.RxBps != nil || n.TxBps != nil {
@@ -174,10 +176,27 @@ func TestPodMetricsMissing(t *testing.T) {
 			if (m.Network != nil) != tt.wantNetwork {
 				t.Errorf("network = %v, want 있음=%v", m.Network, tt.wantNetwork)
 			}
-			if len(m.Containers) != 1 || m.Containers[0].Name != "server" {
+			// CPU limit은 Kubernetes API 값이라 cgroup을 읽지 못해도 채운다.
+			if len(m.Containers) != 1 || m.Containers[0].Name != "server" || m.Containers[0].GetCpuLimitMillicores() != 200 {
 				t.Errorf("containers = %v", m.Containers)
 			}
 		})
+	}
+}
+
+// CPU limit이 없는 컨테이너는 limit을 비우고, 수집 실패가 아니므로 missing에 남기지 않는다.
+func TestPodMetricsNoCPULimit(t *testing.T) {
+	podDir, hostProc := tree(t, 1, "5", "eth0")
+	info := podInfo(ctrID, false)
+	info.Containers[0].CPULimit = nil
+	m, miss := podMetrics(info, podDir, nil, hostProc, rate.NewTracker(), time.Now())
+	if m.Containers[0].CpuLimitMillicores != nil {
+		t.Errorf("cpu_limit_millicores = %v, want nil", *m.Containers[0].CpuLimitMillicores)
+	}
+	for _, x := range miss {
+		if x.Field == "cpu_limit_millicores" {
+			t.Errorf("limit 없음이 missing에 남았다: %v", x)
+		}
 	}
 }
 

@@ -24,7 +24,10 @@ type PodInfo struct {
 }
 
 // Container의 ID는 "containerd://" 같은 접두어를 뗀 값이고, 아직 없으면 ""이다.
-type Container struct{ Name, ID string }
+type Container struct {
+	Name, ID string
+	CPULimit *float64 // Pod spec resources.limits.cpu (millicores). limit이 없거나 0이면 nil
+}
 
 // Describe는 Pod를 PodInfo로 바꾼다.
 func Describe(pod *corev1.Pod, serviceLabel string) PodInfo {
@@ -55,7 +58,13 @@ func Describe(pod *corev1.Pod, serviceLabel string) PodInfo {
 		}
 	}
 	for _, c := range pod.Spec.Containers {
-		info.Containers = append(info.Containers, Container{Name: c.Name, ID: ids[c.Name]})
+		ctr := Container{Name: c.Name, ID: ids[c.Name]}
+		// limit이 없으면 수집 실패가 아니라 설정이 없는 것이므로 비워 두기만 한다.
+		if q := c.Resources.Limits.Cpu(); !q.IsZero() {
+			milli := float64(q.MilliValue())
+			ctr.CPULimit = &milli
+		}
+		info.Containers = append(info.Containers, ctr)
 	}
 	return info
 }

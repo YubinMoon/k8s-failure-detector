@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -95,6 +96,26 @@ func TestDescribe(t *testing.T) {
 			want: func(w *PodInfo) {
 				w.Name, w.Service, w.Phase, w.Ready, w.Restarts = "web", "web", "Running", true, 5
 				w.Containers = []Container{{Name: "server"}, {Name: "sidecar", ID: "abc123"}}
+			},
+		},
+		{
+			name: "CPU limit: 있으면 millicores, 없거나 0이면 비움",
+			pod: corev1.Pod{
+				ObjectMeta: meta("limits", nil, nil),
+				Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: "server", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}}},
+					{Name: "worker", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
+					{Name: "zero", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}}},
+					{Name: "memory-only", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")}}},
+				}},
+			},
+			want: func(w *PodInfo) {
+				w.Name, w.Service = "limits", "limits"
+				server, worker := 200.0, 1000.0
+				w.Containers = []Container{
+					{Name: "server", CPULimit: &server}, {Name: "worker", CPULimit: &worker},
+					{Name: "zero"}, {Name: "memory-only"},
+				}
 			},
 		},
 		{

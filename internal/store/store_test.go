@@ -411,10 +411,11 @@ func TestSaveAndQueryFullReport(t *testing.T) {
 				},
 				Containers: []*pb.ContainerMetrics{
 					{
-						Name:          "server",
-						ContainerId:   "containerd://abc",
-						CpuMillicores: proto.Float64(125.5),
-						MemoryBytes:   proto.Uint64(268_435_456),
+						Name:               "server",
+						ContainerId:        "containerd://abc",
+						CpuMillicores:      proto.Float64(125.5),
+						MemoryBytes:        proto.Uint64(268_435_456),
+						CpuLimitMillicores: proto.Float64(200),
 					},
 				},
 			},
@@ -613,15 +614,16 @@ func TestSaveAndQueryFullReport(t *testing.T) {
 		},
 		Containers: []*detpb.ContainerRow{
 			{
-				ObservedAt:    timestamppb.New(obs1),
-				Node:          "node-1",
-				Namespace:     "shop",
-				Pod:           "cart-1",
-				Service:       "cartservice",
-				Name:          "server",
-				ContainerId:   "containerd://abc",
-				CpuMillicores: proto.Float64(125.5),
-				MemoryBytes:   proto.Uint64(268_435_456),
+				ObservedAt:         timestamppb.New(obs1),
+				Node:               "node-1",
+				Namespace:          "shop",
+				Pod:                "cart-1",
+				Service:            "cartservice",
+				Name:               "server",
+				ContainerId:        "containerd://abc",
+				CpuMillicores:      proto.Float64(125.5),
+				MemoryBytes:        proto.Uint64(268_435_456),
+				CpuLimitMillicores: proto.Float64(200),
 			},
 			{
 				ObservedAt:    timestamppb.New(obs1),
@@ -821,10 +823,11 @@ func TestNullVsZeroAndEnumStorage(t *testing.T) {
 				},
 				Containers: []*pb.ContainerMetrics{
 					{
-						Name:          "c-b",
-						ContainerId:   "cid-b",
-						CpuMillicores: proto.Float64(0.0),
-						MemoryBytes:   proto.Uint64(0),
+						Name:               "c-b",
+						ContainerId:        "cid-b",
+						CpuMillicores:      proto.Float64(0.0),
+						MemoryBytes:        proto.Uint64(0),
+						CpuLimitMillicores: proto.Float64(0.0),
 					},
 				},
 			},
@@ -894,7 +897,7 @@ func TestNullVsZeroAndEnumStorage(t *testing.T) {
 		t.Errorf("pod A want ready=false, restarts=0, nil network fields, got %+v", pA)
 	}
 	cA := resp.Containers[0]
-	if cA.CpuMillicores != nil || cA.MemoryBytes != nil {
+	if cA.CpuMillicores != nil || cA.MemoryBytes != nil || cA.CpuLimitMillicores != nil {
 		t.Errorf("container A optional fields want nil, got %+v", cA)
 	}
 	prA := resp.Probes[0]
@@ -936,7 +939,8 @@ func TestNullVsZeroAndEnumStorage(t *testing.T) {
 	}
 	cB := resp.Containers[1]
 	if cB.CpuMillicores == nil || *cB.CpuMillicores != 0 ||
-		cB.MemoryBytes == nil || *cB.MemoryBytes != 0 {
+		cB.MemoryBytes == nil || *cB.MemoryBytes != 0 ||
+		cB.CpuLimitMillicores == nil || *cB.CpuLimitMillicores != 0 {
 		t.Errorf("container B optional fields want non-nil 0, got %+v", cB)
 	}
 	prB := resp.Probes[1]

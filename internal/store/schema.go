@@ -61,7 +61,8 @@ var schemaStatements = []string{
 		name TEXT NOT NULL,
 		container_id TEXT NOT NULL,
 		cpu_millicores REAL,
-		memory_bytes INTEGER
+		memory_bytes INTEGER,
+		cpu_limit_millicores REAL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_containers_observed_at ON containers(observed_at)`,
 

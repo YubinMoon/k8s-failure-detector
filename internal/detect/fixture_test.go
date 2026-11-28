@@ -48,9 +48,12 @@ type podIn struct {
 	notReady     bool           // true면 ready=false
 	result       pb.ProbeResult // 비우면 ok
 	latency      *float64       // 비우면 result가 ok일 때 2ms
-	cpu          []*float64     // 컨테이너별 CPU. 비우면 컨테이너 하나 10m
+	ctrs         []ctrIn        // 컨테이너. 비우면 CPU 10m, limit 200m인 컨테이너 하나 (5%)
 	noProbe      bool           // 헬스체크 행을 넣지 않음
 }
+
+// ctrIn은 컨테이너 하나의 CPU 사용량과 limit(millicores)이다. nil이면 값 없음 또는 limit 없음이다.
+type ctrIn struct{ cpu, limit *float64 }
 
 // fixture는 Collector Query 응답을 차례로 쌓는다.
 type fixture struct{ resp detpb.QueryResponse }
@@ -82,17 +85,17 @@ func (f *fixture) pod(node string, when time.Time, p podIn) {
 	if p.latency == nil && p.result == okResult {
 		p.latency = f64(2)
 	}
-	if p.cpu == nil {
-		p.cpu = []*float64{f64(10)}
+	if p.ctrs == nil {
+		p.ctrs = []ctrIn{{cpu: f64(10), limit: f64(200)}}
 	}
 	f.resp.Pods = append(f.resp.Pods, &detpb.PodRow{
 		ObservedAt: ts(when), Node: node, Namespace: p.ns, Pod: p.pod, PodUid: "uid-" + p.pod,
 		Service: p.svc, Phase: p.phase, Ready: !p.notReady,
 	})
-	for i, cpu := range p.cpu {
+	for i, c := range p.ctrs {
 		f.resp.Containers = append(f.resp.Containers, &detpb.ContainerRow{
 			ObservedAt: ts(when), Node: node, Namespace: p.ns, Pod: p.pod, Service: p.svc,
-			Name: "c" + string(rune('0'+i)), CpuMillicores: cpu,
+			Name: "c" + string(rune('0'+i)), CpuMillicores: c.cpu, CpuLimitMillicores: c.limit,
 		})
 	}
 	if !p.noProbe {

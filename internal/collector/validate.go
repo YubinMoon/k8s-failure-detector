@@ -145,6 +145,9 @@ func validatePods(pods []*pb.PodMetrics) error {
 			if err := validateOptUint64(prefix+".memory_bytes", c.MemoryBytes); err != nil {
 				return err
 			}
+			if err := validateOptFloat(prefix+".cpu_limit_millicores", c.CpuLimitMillicores); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

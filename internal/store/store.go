@@ -204,10 +204,10 @@ func insertPodsAndContainersTx(ctx context.Context, tx *sql.Tx, obsNS int64, nod
 			_, err := tx.ExecContext(ctx, `
 				INSERT INTO containers (
 					observed_at, node, namespace, pod, service,
-					name, container_id, cpu_millicores, memory_bytes
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					name, container_id, cpu_millicores, memory_bytes, cpu_limit_millicores
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				obsNS, node, p.Namespace, p.Pod, p.Service,
-				c.Name, c.ContainerId, optFloat64(c.CpuMillicores), optUint64(c.MemoryBytes),
+				c.Name, c.ContainerId, optFloat64(c.CpuMillicores), optUint64(c.MemoryBytes), optFloat64(c.CpuLimitMillicores),
 			)
 			if err != nil {
 				return fmt.Errorf("insert container %s/%s/%s: %w", p.Namespace, p.Pod, c.Name, err)
