@@ -311,6 +311,7 @@ Evidence:
 - **`Detector.GetState`**: 마지막 판정 결과를 한 번에 돌려주는 단순 호출(unary RPC)입니다. Dashboard 서버는 화면 요청을 받을 때마다 호출합니다. 스트리밍은 쓰지 않습니다.
 - **상태 확인**: gRPC 표준 health 서비스(`grpc.health.v1.Health`)를 등록합니다.
 - **메트릭 제외**: CPU·메모리·지연의 현재값과 시계열은 담지 않습니다. Dashboard가 Collector에서 직접 조회합니다. 장애 근거의 샘플 값은 판정 당시의 기록이므로 장애 기록에 남깁니다.
+- **기준값 포함**: Dashboard가 메트릭 그래프에 기준선을 그릴 수 있게, 메트릭 판정에 쓰는 기준값(7절 "설정")을 함께 담습니다. Dashboard에 같은 값을 따로 설정하면 한쪽만 바뀌었을 때 화면의 기준선과 실제 판정이 어긋나기 때문입니다. 아직 판정하지 않았거나 Collector 조회에 실패한 주기에도 담습니다.
 - **화면 파일**: HTML 화면은 제공하지 않습니다.
 
 ```yaml
@@ -326,6 +327,11 @@ State:
     ok: bool
     last_success_at: optional timestamp  # 마지막으로 조회에 성공한 판정 시각
     message: string               # 예: "Collector 조회 실패: deadline exceeded"
+  thresholds:                     # 메트릭 판정 기준값 (7절 "설정"), 그래프 기준선용
+    node_cpu_percent: double      # NODE_CPU_HIGH_PERCENT
+    node_memory_percent: double   # NODE_MEMORY_HIGH_PERCENT
+    pod_cpu_limit_percent: double # POD_CPU_HIGH_PERCENT
+    probe_latency_ms: double      # PROBE_LATENCY_HIGH_MS
   summary:
     nodes: uint32
     services: uint32
@@ -402,7 +408,7 @@ State:
 6. **가용성·지연 규칙과 서비스 상태** (`rule.go`, `status.go`): 결과별 원인 분류(거부는 서비스 중단, timeout과 ready=true는 통신 실패), 일부·전체 인스턴스 실패의 심각도, Pod 재생성, 인스턴스 없음, `not_applicable` 처리, 지연 규칙
 7. **노드 규칙과 노드 상태** (`rule.go`, `status.go`): Heartbeat 두절의 UNREACHABLE·SUSPECTED 분류, 전체 두절 시 장애를 열지 않음, 영향 서비스의 SUSPECTED, Agent 재시작 기록, 노드 사이 경로의 노드·경로 묶기
 8. **판정 주기** (`engine.go`): 조회 실패 시 상태 유지와 관측 실패 표시
-9. **진입점과 gRPC** (`cmd/detector`): `detector.proto` 작성과 코드 생성, 메모리 안 gRPC 연결(`bufconn`)의 가짜 Collector로 판정 루프 실행, `GetState` 응답 변환(값 없는 항목 비움), health 상태 변화, 종료 신호 처리
+9. **진입점과 gRPC** (`cmd/detector`): `detector.proto` 작성과 코드 생성, 메모리 안 gRPC 연결(`bufconn`)의 가짜 Collector로 판정 루프 실행, `GetState` 응답 변환(값 없는 항목 비움, 기준값 포함), health 상태 변화, 종료 신호 처리
 
 ## 9. 알려진 한계
 
