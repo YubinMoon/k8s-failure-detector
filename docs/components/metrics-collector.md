@@ -1,7 +1,7 @@
 # Metrics Collector
 
-> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 Web UI까지 구현한 뒤 작성합니다.
-Metrics Collector는 클러스터에 **하나만** 배포되어, 모든 노드의 Monitoring Agent가 보낸 보고와 Heartbeat를 받아 검사·정규화한 뒤 SQLite 파일에 저장합니다. Detection Engine은 저장된 관측값을 Collector에 조회해 장애를 판정합니다. Collector는 측정이나 장애 판정을 하지 않습니다.
+> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 전체 시스템 테스트를 준비하면서 작성합니다.
+Metrics Collector는 클러스터에 **하나만** 배포되어, 모든 노드의 Monitoring Agent가 보낸 보고와 Heartbeat를 받아 검사·정규화한 뒤 SQLite 파일에 저장합니다. Detection Engine은 저장된 관측값을 Collector에 조회해 장애를 판정하고, Dashboard는 같은 방법으로 조회해 메트릭 그래프를 그립니다. Collector는 측정이나 장애 판정을 하지 않습니다.
 
 ## 목차
 
@@ -21,7 +21,7 @@ Collector는 다음 경로로 데이터를 주고받습니다.
 
 - **Agent → Collector**: 각 노드의 Agent가 보고 묶음과 Heartbeat를 gRPC로 보냅니다. Collector는 이 호출을 받는 gRPC 서버입니다.
 - **Collector → SQLite**: 받은 데이터를 검사하고 정규화해 SQLite 파일 하나에 저장합니다.
-- **Detection Engine → Collector**: Detection Engine이 기간을 정해 저장된 관측값을 gRPC로 조회합니다.
+- **Detection Engine·Dashboard → Collector**: Detection Engine은 판정을 위해, Dashboard는 메트릭 그래프를 위해 기간을 정해 저장된 관측값을 gRPC로 조회합니다.
 - **Collector 자신**: 보존 기간이 지난 데이터를 주기적으로 지웁니다.
 
 Collector가 하는 일은 과제에서 정한 Collector의 역할인 수신(Receive), 정규화(Normalize), 저장(Store), 조회(Query), 보존(Retention)입니다.
@@ -31,7 +31,7 @@ Collector가 하지 않는 일은 다음과 같습니다.
 - **측정**: Probe나 리소스 수집을 하지 않습니다. 저장하는 측정값은 모두 Agent가 보낸 값입니다.
 - **판정**: 임계값 비교, 서비스 상태(UP/WARN/DOWN) 결정, 장애 이벤트 생성은 Detection Engine이 맡습니다.
 - **계산**: 비율, p95, 평균 같은 값을 만들지 않고 받은 값을 그대로 돌려줍니다.
-- **REST**: HTTP(REST) 서버를 두지 않습니다. Agent, Detection Engine과 모두 gRPC로만 통신합니다.
+- **REST**: HTTP(REST) 서버를 두지 않습니다. Agent, Detection Engine, Dashboard와 모두 gRPC로만 통신합니다.
 
 Collector를 여러 개로 나누지 않는 이유는 저장소를 나누고 서로 맞추는 문제가 생기고, 과제의 중앙 Collector 구조와도 다르기 때문입니다.
 
@@ -45,7 +45,7 @@ Collector는 Go로 작성한 프로그램 하나이며, Agent와 같은 Go 모�
 - **`internal/collector`**: gRPC 호출을 받는 부분입니다. `collector.go`는 `Report`, `Heartbeat`, `Query` 세 호출을 받아 검사·저장·조회를 부르고, 결과를 gRPC 상태 코드로 바꿉니다. `validate.go`는 수신 검사(4절)를 합니다. 서버 하나(`Server`)가 `agent.Collector`와 `detection.Collector` 두 서비스를 함께 구현합니다.
 - **`internal/store`**: SQLite 저장소입니다. `schema.go`는 표 8개와 색인을 정의하고, `store.go`는 DB 열기, 보고·Heartbeat 저장, 보존 기간 삭제를 맡습니다. `query.go`는 기간 조회를 맡습니다.
 - **`internal/config`**: `collector.go`에서 환경 변수를 읽고 검증합니다(7절).
-- **`proto/detection`**: Detection Engine과의 조회 계약(`collector.proto`)과 `protoc`로 만든 Go 코드입니다. Agent와의 계약은 `proto/agent/collector.proto`를 그대로 씁니다.
+- **`proto/detection`**: Detection Engine·Dashboard와의 조회 계약(`collector.proto`)과 `protoc`로 만든 Go 코드입니다. Agent와의 계약은 `proto/agent/collector.proto`를 그대로 씁니다.
 
 ### 시작과 종료
 
@@ -123,7 +123,7 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 
 - **SQLite 파일 하나**: 별도의 데이터베이스 서버 없이 파일 하나로 표와 SQL 조회를 쓸 수 있고, Collector가 다시 시작해도 기록이 남습니다.
 - **드라이버**: C 컴파일러 없이 빌드되는 순수 Go SQLite 드라이버 `modernc.org/sqlite` v1.61.1을 씁니다. 정적 바이너리 하나로 이미지를 만들 수 있습니다.
-- **연결 하나**: DB 연결을 하나만 열어, 여러 Agent의 저장과 Detection Engine의 조회가 차례로 실행되게 합니다. 동시에 쓰다가 생기는 잠금 충돌을 처리하지 않아도 됩니다. 저장할 양이 많지 않아(아래 "데이터 양") 차례로 실행해도 충분하다고 봅니다.
+- **연결 하나**: DB 연결을 하나만 열어, 여러 Agent의 저장과 Detection Engine·Dashboard의 조회가 차례로 실행되게 합니다. 동시에 쓰다가 생기는 잠금 충돌을 처리하지 않아도 됩니다. 저장할 양이 많지 않아(아래 "데이터 양") 차례로 실행해도 충분하다고 봅니다.
 - **표 만들기**: 시작할 때 8개 표와 각 표의 기준 시각 색인이 없으면 만듭니다(`internal/store/schema.go`). 표 구성이 바뀌면 기존 파일을 지우고 새로 만듭니다.
 
 ### 저장 형식
@@ -249,7 +249,7 @@ heartbeats:
 
 ### 늦게 온 데이터
 
-늦게 도착한 보고도 관측 시각 기준으로 저장되므로, 조회하면 시간 순서상 제자리에 나타납니다. Collector는 도착 순서를 맞추거나 늦은 보고를 기다리지 않습니다. 그래서 최근 구간을 조회하면 아직 도착하지 않은 보고가 빠져 있을 수 있습니다. 이 구간을 어떻게 다룰지는 Detection Engine에서 정하며, 도착이 얼마나 늦었는지는 `reports`의 `received_at`으로 알 수 있습니다.
+늦게 도착한 보고도 관측 시각 기준으로 저장되므로, 조회하면 시간 순서상 제자리에 나타납니다. Collector는 도착 순서를 맞추거나 늦은 보고를 기다리지 않습니다. 그래서 최근 구간을 조회하면 아직 도착하지 않은 보고가 빠져 있을 수 있습니다. 이 구간을 어떻게 다룰지는 Detection Engine과 Dashboard에서 정하며, 도착이 얼마나 늦었는지는 `reports`의 `received_at`으로 알 수 있습니다.
 
 ### 보존 기간
 
@@ -265,7 +265,7 @@ heartbeats:
 
 ### 방식
 
-- Detection Engine이 기간을 정해 요청을 보내면 Collector가 그 기간의 모든 표(8개)를 한 번에 돌려주는 gRPC 호출(unary RPC)입니다. Collector가 먼저 데이터를 보내는(push) 방식이나 스트리밍은 쓰지 않습니다. Detection Engine은 판정 주기마다 필요한 기간을 다시 읽습니다.
+- Detection Engine이나 Dashboard가 기간을 정해 요청을 보내면 Collector가 그 기간의 모든 표(8개)를 한 번에 돌려주는 gRPC 호출(unary RPC)입니다. Collector가 먼저 데이터를 보내는(push) 방식이나 스트리밍은 쓰지 않습니다. Detection Engine은 판정 주기마다, Dashboard는 화면을 요청받을 때마다 필요한 기간을 다시 읽습니다.
 - 계약은 `proto/detection/collector.proto`(패키지 `detection`, 서비스 `detection.Collector`)에 두고, `protoc`로 Go 코드를 만듭니다. Agent 계약과 같은 규칙으로, 폴더 이름은 호출하는 쪽이고 파일·서비스 이름은 Collector입니다. enum은 Agent 계약의 것(`agent.ProbeResult` 등)을 가져와 그대로 씁니다.
 - 호출은 `Query` 하나뿐이며, 읽기 전용 트랜잭션 하나에서 8개 표를 함께 읽어 시점이 어긋나지 않게 돌려줍니다. 저장된 값을 계산하거나 합치지 않고 그대로 돌려줍니다.
 - 조회 서비스는 Agent 계약과 같은 gRPC 서버·포트에 함께 등록합니다.
@@ -279,15 +279,15 @@ heartbeats:
 ### 오류
 
 - **`INVALID_ARGUMENT`**: `from`이 없거나 올바른 시각이 아닌 경우, `to`가 주어졌는데 올바른 시각이 아니거나 `from`이 `to`보다 앞서지 않는 경우
-- **`UNAVAILABLE`**: 저장소 오류. 다음 판정 주기에 다시 조회하면 됩니다.
-- **응답 크기**: gRPC 클라이언트는 기본적으로 4MiB보다 큰 응답을 받지 않습니다(`RESOURCE_EXHAUSTED`). 8개 표가 모두 담기므로 긴 기간을 한 번에 조회하면 이 한도를 넘을 수 있습니다. Detection Engine은 판정에 필요한 짧은 기간만 조회합니다.
+- **`UNAVAILABLE`**: 저장소 오류. 다음 판정 주기나 다음 화면 갱신 때 다시 조회하면 됩니다.
+- **응답 크기**: gRPC 클라이언트는 기본적으로 4MiB보다 큰 응답을 받지 않습니다(`RESOURCE_EXHAUSTED`). 8개 표가 모두 담기므로 긴 기간을 한 번에 조회하면 이 한도를 넘을 수 있습니다. Detection Engine은 판정에 필요한 짧은 기간만 조회하고, Dashboard는 표시 범위를 1분씩 나눠 조회합니다.
 
 ### 데이터 구성
 
-Detection Engine과 Collector가 주고받는 메시지의 구성입니다. 실제 정의는 protobuf(`.proto`)로 하고, 여기서는 Agent 문서와 같이 YAML로 나타냅니다.
+Detection Engine·Dashboard와 Collector가 주고받는 메시지의 구성입니다. 실제 정의는 protobuf(`.proto`)로 하고, 여기서는 Agent 문서와 같이 YAML로 나타냅니다.
 
 ```yaml
-# gRPC 서비스: detection.Collector (Detection Engine → Collector)
+# gRPC 서비스: detection.Collector (Detection Engine·Dashboard → Collector)
 rpc:
   Query: { request: QueryRequest, response: QueryResponse }
 
@@ -322,14 +322,14 @@ QueryResponse:                             # 각 목록은 기준 시각 오름�
 
 ### 서버
 
-- **포트**: gRPC 9000 하나로 Agent의 보고, Detection Engine의 조회, 상태 확인을 모두 받습니다.
+- **포트**: gRPC 9000 하나로 Agent의 보고, Detection Engine·Dashboard의 조회, 상태 확인을 모두 받습니다.
 - **연결 유지 정책**: keepalive 확인 신호를 5초 간격까지 허용하고, 진행 중인 호출이 없을 때도 허용합니다(3절).
 - **상태 확인**: gRPC 표준 health 서비스(`grpc.health.v1.Health`)를 등록합니다. DB를 연 뒤 `SERVING`이 되고, 종료 신호를 받으면 먼저 `NOT_SERVING`으로 바꿉니다.
 - **종료**: 종료 신호를 받으면 새 호출을 받지 않고, 진행 중인 호출(저장 트랜잭션 포함)이 끝나기를 최대 5초 기다립니다. 한도를 넘기면 강제 종료한 뒤 보존 루프를 정리하고 DB를 닫습니다.
 
 ### 배포 구성
 
-> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. Web UI까지 구현한 뒤 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
+> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
 
 - **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지)
 - **배포 단위**: Deployment, 복제본 1개

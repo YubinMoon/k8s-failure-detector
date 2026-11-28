@@ -1,6 +1,6 @@
 # Monitoring Agent
 
-> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 Web UI까지 구현한 뒤 작성합니다.
+> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 전체 시스템 테스트를 준비하면서 작성합니다.
 Monitoring Agent는 Kubernetes의 각 노드에 **DaemonSet**으로 하나씩 배포되어, 그 노드와 노드 위의 Pod·컨테이너를 관측하고 결과를 Metrics Collector로 전송합니다. 관측 대상 애플리케이션의 소스코드나 설정은 변경하지 않습니다.
 
 ## 목차
@@ -103,7 +103,7 @@ Agent는 Go로 작성한 프로그램 하나입니다. 진입점 `cmd/agent`가 
 - **카운터 리셋**: 값이 줄어들면(컨테이너 재시작 등) 그 구간을 버리고 리셋으로 표시합니다.
 - **누락은 0이 아님**: 읽기 실패나 대상 없음은 0으로 채우지 않고, 값을 비운 채 사유(`first_sample`, `counter_reset`, `cgroup_not_found`, `read_error` 등)를 함께 보냅니다.
 - **출처 구분**: Kubernetes API의 메타데이터(ready 등)와 Agent가 직접 관측한 값(Probe 결과)을 구분해 보냅니다.
-- **비율은 보내지 않음**: 컨테이너 CPU·메모리 사용량과 CPU limit을 받은 값 그대로 보내고 비율은 계산하지 않습니다. limit 대비 CPU 사용률은 Detection Engine이, 노드 대비 사용 비율은 화면에서 같은 보고에 담긴 노드 코어 수와 총 메모리로 계산합니다.
+- **비율은 보내지 않음**: 컨테이너 CPU·메모리 사용량과 CPU limit을 받은 값 그대로 보내고 비율은 계산하지 않습니다. limit 대비 CPU 사용률은 Detection Engine이 계산하고, Dashboard도 같은 방법으로 계산해 보여 줍니다.
 - **CPU limit이 없는 컨테이너**: limit이 없거나 0이면 limit 값을 비웁니다. 수집 실패가 아니라 설정이 없는 것이므로 `missing`에 사유를 남기지 않습니다.
 
 ## 4. 다른 컨테이너의 데이터를 가져오는 방법
@@ -153,10 +153,7 @@ kubelet은 Pod와 컨테이너마다 cgroup 디렉터리를 만듭니다. system
 
 - **CPU millicores**: `Δusage_usec ÷ Δ경과 시간(µs) × 1000`
 - **메모리**: `memory.current` 값을 그대로 씁니다.
-- **노드 대비 %** (화면에서 계산):
-  - CPU: `컨테이너 millicores ÷ (노드 코어 수 × 1000) × 100`. 예: 4코어 노드에서 12.5m는 약 0.31%입니다.
-  - 메모리: `컨테이너 memory.current ÷ 노드 MemTotal × 100`
-- **limit 대비 %** (Detection Engine에서 계산): `컨테이너 millicores ÷ CPU limit millicores × 100`. 예: limit 200m에서 150m는 75%입니다. limit은 cgroup `cpu.max`에도 있지만, 수집 주기마다 이미 가져오는 Pod 목록의 `resources.limits.cpu`를 씁니다.
+- **limit 대비 %** (Detection Engine과 Dashboard에서 계산): `컨테이너 millicores ÷ CPU limit millicores × 100`. 예: limit 200m에서 150m는 75%입니다. limit은 cgroup `cpu.max`에도 있지만, 수집 주기마다 이미 가져오는 Pod 목록의 `resources.limits.cpu`를 씁니다.
 
 실제 경로는 환경마다 다릅니다. 예를 들어 개발용 kind 클러스터는 kubelet의 `cgroupRoot`가 `/kubelet`이라 아래처럼 접두어가 붙습니다.
 
@@ -379,7 +376,7 @@ Heartbeat:
 
 ### 배포 구성
 
-> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. Web UI까지 구현한 뒤 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
+> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
 
 - **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지)
 - **배포 단위**: DaemonSet (control-plane을 포함해 노드마다 1개)
@@ -417,7 +414,7 @@ Heartbeat:
 - **Agent만 멈춘 경우**: 다른 노드에서는 노드 장애와 비슷하게 보입니다. Kubernetes의 노드 상태와 Agent Pod 상태를 함께 보고, 구분이 안 되면 Suspected로 표시합니다.
 - **kind 환경의 노드 사이 통신**: kind의 노드는 같은 호스트의 컨테이너라 노드 사이 RTT도 작습니다. kind에서는 측정 흐름만 확인하고, 실제 노드 사이 값은 다중 VM에서 확인합니다.
 - **cgroup 경로 차이**: 경로가 런타임·드라이버마다 다릅니다. 실제 클러스터에서 경로를 확인하고, 찾지 못하면 오류로 보고합니다.
-- **kind 환경의 노드 값**: kind에서는 노드 리소스 값이 호스트 전체 값입니다. 노드 대비 비율도 호스트 전체 기준이 됩니다. kind는 흐름 검증용으로 쓰고, 정확도는 다중 VM에서 확인합니다.
+- **kind 환경의 노드 값**: kind에서는 노드 리소스 값이 호스트 전체 값입니다. 노드 CPU·메모리 사용률도 호스트 전체 기준이 됩니다. kind는 흐름 검증용으로 쓰고, 정확도는 다중 VM에서 확인합니다.
 - **메모리 비율의 의미**: `memory.current`에는 컨테이너가 쓴 페이지 캐시가 포함됩니다. 그래서 컨테이너별 비율을 더한 값이 노드 메모리 사용률과 맞지 않을 수 있습니다.
 - **Agent 자체 부하**: Agent의 부하가 측정값에 영향을 줄 수 있으므로 Agent 자신의 사용량을 함께 보고합니다.
 - **hostNetwork Pod**: kube-proxy, CNI, control-plane static Pod는 헬스체크가 없습니다.
