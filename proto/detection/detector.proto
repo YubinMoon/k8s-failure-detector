@@ -1,0 +1,150 @@
+syntax = "proto3";
+
+package detection;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/YubinMoon/k8s-failure-detector/proto/detection";
+
+// Dashboard → Detection Engine. 마지막 판정 결과를 한 번에 돌려준다.
+service Detector {
+  rpc GetState(GetStateRequest) returns (State);
+}
+
+message GetStateRequest {}  // 조건 없이 마지막 결과 전체를 요청
+
+// 시각(Timestamp) 필드는 값이 없으면 비운다(nil). 0으로 채우지 않는다.
+message State {
+  google.protobuf.Timestamp generated_at = 1;  // 이 결과를 만든 판정 시각
+  Observation observation = 2;
+  Summary summary = 3;
+  repeated Service services = 4;
+  repeated Node nodes = 5;
+  repeated Incident incidents = 6;  // 열린 장애 전부와 최근 닫힌 장애, 최근 것부터
+}
+
+// 관측 상태. 관측 실패는 대상 서비스의 장애와 구분해 여기에만 표시한다.
+message Observation {
+  bool ok = 1;
+  google.protobuf.Timestamp last_success_at = 2;  // 마지막으로 판정을 마친 시각
+  string message = 3;                             // 예: "Collector 조회 실패: ..."
+}
+
+message Summary {
+  uint32 nodes = 1;
+  uint32 services = 2;
+  uint32 up = 3;  // 상태별 서비스 수
+  uint32 warn = 4;
+  uint32 down = 5;
+  uint32 suspected = 6;
+  uint32 unknown = 7;
+}
+
+enum ServiceStatus {
+  SERVICE_STATUS_UNSPECIFIED = 0;
+  SERVICE_STATUS_UP = 1;
+  SERVICE_STATUS_WARN = 2;
+  SERVICE_STATUS_DOWN = 3;
+  SERVICE_STATUS_SUSPECTED = 4;
+  SERVICE_STATUS_UNKNOWN = 5;
+}
+
+message Service {
+  string id = 1;  // <namespace>/<service>
+  string name = 2;
+  ServiceStatus status = 3;
+  string reason = 4;  // 상태 이유 한 줄
+  repeated Instance instances = 5;
+}
+
+enum InstanceState {
+  INSTANCE_STATE_UNSPECIFIED = 0;
+  INSTANCE_STATE_HEALTHY = 1;
+  INSTANCE_STATE_FAILING = 2;
+  INSTANCE_STATE_PENDING = 3;
+  INSTANCE_STATE_UNOBSERVABLE = 4;
+}
+
+message Instance {
+  string pod = 1;  // <namespace>/<pod>
+  string node = 2;
+  InstanceState state = 3;
+  optional string probe_result = 4;  // 가장 최근 헬스체크 결과 (ok, timeout 등)
+}
+
+enum NodeStatus {
+  NODE_STATUS_UNSPECIFIED = 0;
+  NODE_STATUS_UP = 1;
+  NODE_STATUS_WARN = 2;
+  NODE_STATUS_UNREACHABLE = 3;
+  NODE_STATUS_SUSPECTED = 4;
+}
+
+message Node {
+  string name = 1;
+  NodeStatus status = 2;
+  string reason = 3;
+  google.protobuf.Timestamp last_heartbeat_at = 4;
+  google.protobuf.Timestamp agent_started_at = 5;
+}
+
+enum Rule {
+  RULE_UNSPECIFIED = 0;
+  RULE_CPU_HIGH = 1;
+  RULE_MEMORY_HIGH = 2;
+  RULE_SERVICE_UNAVAILABLE = 3;
+  RULE_LATENCY_HIGH = 4;
+  RULE_NODE_NETWORK_DEGRADED = 5;
+  RULE_NODE_UNREACHABLE = 6;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_WARNING = 1;
+  SEVERITY_CRITICAL = 2;
+}
+
+enum IncidentState {
+  INCIDENT_STATE_UNSPECIFIED = 0;
+  INCIDENT_STATE_FIRING = 1;
+  INCIDENT_STATE_RESOLVED = 2;
+}
+
+message Incident {
+  uint64 id = 1;  // Detection Engine 시작 후 1부터 증가
+  Rule rule = 2;
+  string target = 3;  // service:<namespace>/<service>, node:<노드>, path:<출발 노드>-><대상 노드>
+  Severity severity = 4;
+  IncidentState state = 5;
+  string title = 6;
+  google.protobuf.Timestamp started_at = 7;         // 연속 위반의 첫 샘플 관측 시각
+  google.protobuf.Timestamp detected_at = 8;        // 발생으로 판정한 시각
+  google.protobuf.Timestamp last_violation_at = 9;  // 마지막으로 위반한 샘플의 관측 시각
+  google.protobuf.Timestamp recovered_at = 10;      // 복구로 판정한 시각, 열려 있으면 비움
+  repeated string affected = 11;                    // 영향받는 서비스·노드
+  Evidence evidence = 12;                           // 발생 근거, 진행 중에는 최신 근거
+  Evidence recovery_evidence = 13;                  // 열려 있으면 비움
+  repeated IncidentChange changes = 14;             // 심각도·원인 분류 변경 기록
+}
+
+message IncidentChange {
+  google.protobuf.Timestamp at = 1;
+  Severity severity = 2;
+  string note = 3;
+}
+
+message Evidence {
+  string source = 1;              // agent_probe, cgroup, procfs, kubernetes_api, heartbeat, node_probe
+  string metric = 2;              // 예: pod_cpu_millicores, probe_result, probe_latency_ms, tcp_latency_ms
+  optional double threshold = 3;  // 기준값, 결과 분류로 판정하는 규칙은 비움
+  optional uint32 required = 4;   // 필요한 연속 샘플 수, 시간으로 판정하는 Heartbeat 규칙은 비움
+  string note = 5;                // 판정 이유
+  repeated EvidenceSample samples = 6;
+}
+
+message EvidenceSample {
+  google.protobuf.Timestamp observed_at = 1;
+  string target = 2;              // Pod, 노드, 경로
+  optional double value = 3;      // 측정값 (ms, millicores, %, s)
+  optional string result = 4;     // 결과 분류 (ok, timeout 등)
+}

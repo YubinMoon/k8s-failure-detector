@@ -1,0 +1,79 @@
+package detect
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	detpb "github.com/YubinMoon/k8s-failure-detector/proto/detection"
+)
+
+// fakeCollector는 정해 둔 응답이나 오류를 돌려주는 Collector 클라이언트다.
+type fakeCollector struct {
+	resp     *detpb.QueryResponse
+	err      error
+	req      *detpb.QueryRequest
+	deadline time.Duration // 호출 시점에 남은 제한 시간
+}
+
+func (c *fakeCollector) Query(ctx context.Context, req *detpb.QueryRequest, _ ...grpc.CallOption) (*detpb.QueryResponse, error) {
+	c.req = req
+	if d, ok := ctx.Deadline(); ok {
+		c.deadline = time.Until(d)
+	}
+	return c.resp, c.err
+}
+
+func TestStepQueryAndObservationFailure(t *testing.T) {
+	var f fixture
+	for sec := 0; sec <= 10; sec += 5 {
+		f.cycle(sec, nodeIn{name: "node-a", pods: []podIn{cart("cart-1", podIn{result: refusedResult})}})
+	}
+	client := &fakeCollector{resp: &f.resp}
+	clock := at(10)
+	e := NewEngine(testConfig(), client, func() time.Time { return clock })
+
+	if st := e.State(); st.Observation.OK || st.Observation.Message == "" {
+		t.Errorf("판정 전 관측 상태 = %+v", st.Observation)
+	}
+
+	e.Step()
+	if !client.req.GetFrom().AsTime().Equal(at(10).Add(-60*time.Second)) || client.req.To != nil {
+		t.Errorf("조회 구간 = %v ~ %v, 기대 now-LOOKBACK ~ 비움", client.req.GetFrom().AsTime(), client.req.To)
+	}
+	if client.deadline <= 0 || client.deadline > 3*time.Second {
+		t.Errorf("조회 제한 시간 = %v, 기대 QUERY_TIMEOUT(3s) 이하", client.deadline)
+	}
+	ok := e.State()
+	if !ok.Observation.OK || findIncident(ok, RuleServiceUnavailable, cartTarget) == nil {
+		t.Fatalf("판정 결과 = %+v", ok)
+	}
+
+	// 조회가 실패하면 상태와 장애를 바꾸지 않고 관측 상태만 실패로 바꾼다.
+	client.err = status.Error(codes.Unavailable, "connection refused")
+	clock = at(15)
+	e.Step()
+	st := e.State()
+	if st.Observation.OK || !st.Observation.LastSuccessAt.Equal(at(10)) || !strings.Contains(st.Observation.Message, "Collector 조회 실패") {
+		t.Errorf("관측 상태 = %+v", st.Observation)
+	}
+	if !st.GeneratedAt.Equal(at(15)) {
+		t.Errorf("generated_at = %v, 기대 %v", st.GeneratedAt, at(15))
+	}
+	if len(st.Services) != 1 || st.Services[0].Status != StatusDown || len(st.Incidents) != len(ok.Incidents) {
+		t.Errorf("조회 실패 주기에 상태가 바뀌었다: %+v", st)
+	}
+
+	// 조회가 다시 되면 판정을 이어 간다.
+	client.err = nil
+	clock = at(16)
+	e.Step()
+	if st := e.State(); !st.Observation.OK || !st.Observation.LastSuccessAt.Equal(at(16)) {
+		t.Errorf("다시 성공한 관측 상태 = %+v", st.Observation)
+	}
+}
