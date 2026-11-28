@@ -77,3 +77,27 @@ func TestStepQueryAndObservationFailure(t *testing.T) {
 		t.Errorf("다시 성공한 관측 상태 = %+v", st.Observation)
 	}
 }
+
+// 메트릭 기준값은 판정 전, 판정 성공, 조회 실패의 어느 결과에도 설정값 그대로 담긴다.
+func TestStateThresholds(t *testing.T) {
+	cfg := testConfig()
+	cfg.NodeCPUHighPercent, cfg.NodeMemoryHighPercent, cfg.PodCPUHighPercent, cfg.ProbeLatencyHighMs = 91, 92, 81, 120
+	want := Thresholds{NodeCPUPercent: 91, NodeMemoryPercent: 92, PodCPULimitPercent: 81, ProbeLatencyMs: 120}
+
+	var f fixture
+	f.cycle(0, nodeIn{name: "node-a"})
+	client := &fakeCollector{resp: &f.resp}
+	e := NewEngine(cfg, client, func() time.Time { return at(0) })
+	if got := e.State().Thresholds; got != want {
+		t.Errorf("판정 전 기준값 = %+v, 기대 %+v", got, want)
+	}
+	e.Step()
+	if got := e.State().Thresholds; got != want {
+		t.Errorf("판정 뒤 기준값 = %+v, 기대 %+v", got, want)
+	}
+	client.err = status.Error(codes.Unavailable, "connection refused")
+	e.Step()
+	if st := e.State(); st.Observation.OK || st.Thresholds != want {
+		t.Errorf("조회 실패 주기 기준값 = %+v, 기대 %+v", st.Thresholds, want)
+	}
+}

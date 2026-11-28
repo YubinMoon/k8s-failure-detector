@@ -20,10 +20,20 @@ const (
 type State struct {
 	GeneratedAt time.Time // 이 결과를 만든 판정 시각
 	Observation Observation
+	Thresholds  Thresholds // 메트릭 판정 기준값. Dashboard가 그래프 기준선을 그리는 데 쓴다
 	Summary     Summary
 	Services    []ServiceState
 	Nodes       []NodeState
 	Incidents   []Incident // 열린 장애 전부와 최근 닫힌 장애, 최근 것부터
+}
+
+// Thresholds는 메트릭 규칙의 기준값(설정값)이다.
+// Dashboard에 같은 값을 따로 설정하면 한쪽만 바뀌었을 때 기준선과 실제 판정이 어긋나므로 여기서 함께 준다.
+type Thresholds struct {
+	NodeCPUPercent     float64 // NODE_CPU_HIGH_PERCENT
+	NodeMemoryPercent  float64 // NODE_MEMORY_HIGH_PERCENT
+	PodCPULimitPercent float64 // POD_CPU_HIGH_PERCENT
+	ProbeLatencyMs     float64 // PROBE_LATENCY_HIGH_MS
 }
 
 // Observation은 관측 상태다. 관측 실패는 대상 서비스의 장애와 구분해 여기에만 표시한다.
@@ -66,7 +76,7 @@ type NodeState struct {
 
 // buildState는 이번 판정의 인스턴스와 장애 기록으로 결과를 만든다.
 func (e *Engine) buildState(insts map[string][]instance, now time.Time) State {
-	st := State{GeneratedAt: now, Observation: Observation{OK: true, LastSuccessAt: now}}
+	st := State{GeneratedAt: now, Observation: Observation{OK: true, LastSuccessAt: now}, Thresholds: e.thresholds()}
 
 	netDegraded := map[string]bool{} // 네트워크 저하 장애가 열린 노드
 	for _, name := range sortedKeys(e.nodes) {

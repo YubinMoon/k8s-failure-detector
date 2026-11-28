@@ -21,6 +21,15 @@ message State {
   repeated Service services = 4;
   repeated Node nodes = 5;
   repeated Incident incidents = 6;  // 열린 장애 전부와 최근 닫힌 장애, 최근 것부터
+  Thresholds thresholds = 7;        // 메트릭 판정 기준값, Dashboard 그래프 기준선용
+}
+
+// 메트릭 규칙의 기준값(Detection Engine 설정값).
+message Thresholds {
+  double node_cpu_percent = 1;       // NODE_CPU_HIGH_PERCENT
+  double node_memory_percent = 2;    // NODE_MEMORY_HIGH_PERCENT
+  double pod_cpu_limit_percent = 3;  // POD_CPU_HIGH_PERCENT
+  double probe_latency_ms = 4;       // PROBE_LATENCY_HIGH_MS
 }
 
 // 관측 상태. 관측 실패는 대상 서비스의 장애와 구분해 여기에만 표시한다.

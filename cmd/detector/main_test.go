@@ -172,6 +172,7 @@ func TestToProtoValues(t *testing.T) {
 		Samples: []detect.EvidenceSample{{ObservedAt: at, Target: "shop/cart-1", Value: &value, Result: "ok"}}}
 	st := toProto(detect.State{
 		GeneratedAt: at,
+		Thresholds:  detect.Thresholds{NodeCPUPercent: 90, NodeMemoryPercent: 85, PodCPULimitPercent: 80, ProbeLatencyMs: 100},
 		Summary:     detect.Summary{Nodes: 1, Services: 2, Up: 1, Warn: 1},
 		Services:    []detect.ServiceState{{Instances: []detect.InstanceState{{ProbeResult: "timeout", State: detect.InstanceFailing}}}},
 		Incidents: []detect.Incident{{
@@ -183,6 +184,10 @@ func TestToProtoValues(t *testing.T) {
 	})
 	if st.Summary.Nodes != 1 || st.Summary.Services != 2 || st.Summary.Up != 1 || st.Summary.Warn != 1 {
 		t.Errorf("요약 = %v", st.Summary)
+	}
+	if th := st.Thresholds; th.GetNodeCpuPercent() != 90 || th.GetNodeMemoryPercent() != 85 ||
+		th.GetPodCpuLimitPercent() != 80 || th.GetProbeLatencyMs() != 100 {
+		t.Errorf("기준값 = %v", th)
 	}
 	if p := st.Services[0].Instances[0].ProbeResult; p == nil || *p != "timeout" {
 		t.Errorf("probe_result = %v", p)

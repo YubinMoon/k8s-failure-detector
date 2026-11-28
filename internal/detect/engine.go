@@ -52,12 +52,25 @@ func NewEngine(cfg config.DetectorConfig, client detpb.CollectorClient, now func
 	if now == nil {
 		now = time.Now
 	}
-	return &Engine{
+	e := &Engine{
 		cfg: cfg, client: client, now: now,
 		book:     newBook(cfg.IncidentHistory),
 		nodes:    map[string]*nodeMemory{},
 		services: map[string]*serviceMemory{},
-		state:    State{Observation: Observation{Message: "아직 판정하지 않음"}},
+	}
+	// 판정 전에도 기준값은 알 수 있으므로 처음 결과에 넣어 둔다.
+	// 조회 실패 주기의 결과는 이전 결과를 복사하므로 기준값이 그대로 남는다.
+	e.state = State{Observation: Observation{Message: "아직 판정하지 않음"}, Thresholds: e.thresholds()}
+	return e
+}
+
+// thresholds는 설정에서 메트릭 규칙의 기준값을 꺼낸다.
+func (e *Engine) thresholds() Thresholds {
+	return Thresholds{
+		NodeCPUPercent:     e.cfg.NodeCPUHighPercent,
+		NodeMemoryPercent:  e.cfg.NodeMemoryHighPercent,
+		PodCPULimitPercent: e.cfg.PodCPUHighPercent,
+		ProbeLatencyMs:     e.cfg.ProbeLatencyHighMs,
 	}
 }
 

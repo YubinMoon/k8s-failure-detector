@@ -393,7 +393,8 @@ type State struct {
 	Summary       *Summary               `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
 	Services      []*Service             `protobuf:"bytes,4,rep,name=services,proto3" json:"services,omitempty"`
 	Nodes         []*Node                `protobuf:"bytes,5,rep,name=nodes,proto3" json:"nodes,omitempty"`
-	Incidents     []*Incident            `protobuf:"bytes,6,rep,name=incidents,proto3" json:"incidents,omitempty"` // 열린 장애 전부와 최근 닫힌 장애, 최근 것부터
+	Incidents     []*Incident            `protobuf:"bytes,6,rep,name=incidents,proto3" json:"incidents,omitempty"`   // 열린 장애 전부와 최근 닫힌 장애, 최근 것부터
+	Thresholds    *Thresholds            `protobuf:"bytes,7,opt,name=thresholds,proto3" json:"thresholds,omitempty"` // 메트릭 판정 기준값, Dashboard 그래프 기준선용
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -470,6 +471,82 @@ func (x *State) GetIncidents() []*Incident {
 	return nil
 }
 
+func (x *State) GetThresholds() *Thresholds {
+	if x != nil {
+		return x.Thresholds
+	}
+	return nil
+}
+
+// 메트릭 규칙의 기준값(Detection Engine 설정값).
+type Thresholds struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	NodeCpuPercent     float64                `protobuf:"fixed64,1,opt,name=node_cpu_percent,json=nodeCpuPercent,proto3" json:"node_cpu_percent,omitempty"`               // NODE_CPU_HIGH_PERCENT
+	NodeMemoryPercent  float64                `protobuf:"fixed64,2,opt,name=node_memory_percent,json=nodeMemoryPercent,proto3" json:"node_memory_percent,omitempty"`      // NODE_MEMORY_HIGH_PERCENT
+	PodCpuLimitPercent float64                `protobuf:"fixed64,3,opt,name=pod_cpu_limit_percent,json=podCpuLimitPercent,proto3" json:"pod_cpu_limit_percent,omitempty"` // POD_CPU_HIGH_PERCENT
+	ProbeLatencyMs     float64                `protobuf:"fixed64,4,opt,name=probe_latency_ms,json=probeLatencyMs,proto3" json:"probe_latency_ms,omitempty"`               // PROBE_LATENCY_HIGH_MS
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *Thresholds) Reset() {
+	*x = Thresholds{}
+	mi := &file_detection_detector_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Thresholds) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Thresholds) ProtoMessage() {}
+
+func (x *Thresholds) ProtoReflect() protoreflect.Message {
+	mi := &file_detection_detector_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Thresholds.ProtoReflect.Descriptor instead.
+func (*Thresholds) Descriptor() ([]byte, []int) {
+	return file_detection_detector_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Thresholds) GetNodeCpuPercent() float64 {
+	if x != nil {
+		return x.NodeCpuPercent
+	}
+	return 0
+}
+
+func (x *Thresholds) GetNodeMemoryPercent() float64 {
+	if x != nil {
+		return x.NodeMemoryPercent
+	}
+	return 0
+}
+
+func (x *Thresholds) GetPodCpuLimitPercent() float64 {
+	if x != nil {
+		return x.PodCpuLimitPercent
+	}
+	return 0
+}
+
+func (x *Thresholds) GetProbeLatencyMs() float64 {
+	if x != nil {
+		return x.ProbeLatencyMs
+	}
+	return 0
+}
+
 // 관측 상태. 관측 실패는 대상 서비스의 장애와 구분해 여기에만 표시한다.
 type Observation struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -482,7 +559,7 @@ type Observation struct {
 
 func (x *Observation) Reset() {
 	*x = Observation{}
-	mi := &file_detection_detector_proto_msgTypes[2]
+	mi := &file_detection_detector_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -494,7 +571,7 @@ func (x *Observation) String() string {
 func (*Observation) ProtoMessage() {}
 
 func (x *Observation) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[2]
+	mi := &file_detection_detector_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -507,7 +584,7 @@ func (x *Observation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Observation.ProtoReflect.Descriptor instead.
 func (*Observation) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{2}
+	return file_detection_detector_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Observation) GetOk() bool {
@@ -546,7 +623,7 @@ type Summary struct {
 
 func (x *Summary) Reset() {
 	*x = Summary{}
-	mi := &file_detection_detector_proto_msgTypes[3]
+	mi := &file_detection_detector_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -558,7 +635,7 @@ func (x *Summary) String() string {
 func (*Summary) ProtoMessage() {}
 
 func (x *Summary) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[3]
+	mi := &file_detection_detector_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -571,7 +648,7 @@ func (x *Summary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Summary.ProtoReflect.Descriptor instead.
 func (*Summary) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{3}
+	return file_detection_detector_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Summary) GetNodes() uint32 {
@@ -636,7 +713,7 @@ type Service struct {
 
 func (x *Service) Reset() {
 	*x = Service{}
-	mi := &file_detection_detector_proto_msgTypes[4]
+	mi := &file_detection_detector_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -648,7 +725,7 @@ func (x *Service) String() string {
 func (*Service) ProtoMessage() {}
 
 func (x *Service) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[4]
+	mi := &file_detection_detector_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -661,7 +738,7 @@ func (x *Service) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Service.ProtoReflect.Descriptor instead.
 func (*Service) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{4}
+	return file_detection_detector_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Service) GetId() string {
@@ -711,7 +788,7 @@ type Instance struct {
 
 func (x *Instance) Reset() {
 	*x = Instance{}
-	mi := &file_detection_detector_proto_msgTypes[5]
+	mi := &file_detection_detector_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -723,7 +800,7 @@ func (x *Instance) String() string {
 func (*Instance) ProtoMessage() {}
 
 func (x *Instance) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[5]
+	mi := &file_detection_detector_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -736,7 +813,7 @@ func (x *Instance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Instance.ProtoReflect.Descriptor instead.
 func (*Instance) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{5}
+	return file_detection_detector_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Instance) GetPod() string {
@@ -780,7 +857,7 @@ type Node struct {
 
 func (x *Node) Reset() {
 	*x = Node{}
-	mi := &file_detection_detector_proto_msgTypes[6]
+	mi := &file_detection_detector_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -792,7 +869,7 @@ func (x *Node) String() string {
 func (*Node) ProtoMessage() {}
 
 func (x *Node) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[6]
+	mi := &file_detection_detector_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -805,7 +882,7 @@ func (x *Node) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Node.ProtoReflect.Descriptor instead.
 func (*Node) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{6}
+	return file_detection_detector_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Node) GetName() string {
@@ -865,7 +942,7 @@ type Incident struct {
 
 func (x *Incident) Reset() {
 	*x = Incident{}
-	mi := &file_detection_detector_proto_msgTypes[7]
+	mi := &file_detection_detector_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -877,7 +954,7 @@ func (x *Incident) String() string {
 func (*Incident) ProtoMessage() {}
 
 func (x *Incident) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[7]
+	mi := &file_detection_detector_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -890,7 +967,7 @@ func (x *Incident) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Incident.ProtoReflect.Descriptor instead.
 func (*Incident) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{7}
+	return file_detection_detector_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Incident) GetId() uint64 {
@@ -1002,7 +1079,7 @@ type IncidentChange struct {
 
 func (x *IncidentChange) Reset() {
 	*x = IncidentChange{}
-	mi := &file_detection_detector_proto_msgTypes[8]
+	mi := &file_detection_detector_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1014,7 +1091,7 @@ func (x *IncidentChange) String() string {
 func (*IncidentChange) ProtoMessage() {}
 
 func (x *IncidentChange) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[8]
+	mi := &file_detection_detector_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1027,7 +1104,7 @@ func (x *IncidentChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IncidentChange.ProtoReflect.Descriptor instead.
 func (*IncidentChange) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{8}
+	return file_detection_detector_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *IncidentChange) GetAt() *timestamppb.Timestamp {
@@ -1065,7 +1142,7 @@ type Evidence struct {
 
 func (x *Evidence) Reset() {
 	*x = Evidence{}
-	mi := &file_detection_detector_proto_msgTypes[9]
+	mi := &file_detection_detector_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1077,7 +1154,7 @@ func (x *Evidence) String() string {
 func (*Evidence) ProtoMessage() {}
 
 func (x *Evidence) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[9]
+	mi := &file_detection_detector_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1090,7 +1167,7 @@ func (x *Evidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Evidence.ProtoReflect.Descriptor instead.
 func (*Evidence) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{9}
+	return file_detection_detector_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Evidence) GetSource() string {
@@ -1147,7 +1224,7 @@ type EvidenceSample struct {
 
 func (x *EvidenceSample) Reset() {
 	*x = EvidenceSample{}
-	mi := &file_detection_detector_proto_msgTypes[10]
+	mi := &file_detection_detector_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1159,7 +1236,7 @@ func (x *EvidenceSample) String() string {
 func (*EvidenceSample) ProtoMessage() {}
 
 func (x *EvidenceSample) ProtoReflect() protoreflect.Message {
-	mi := &file_detection_detector_proto_msgTypes[10]
+	mi := &file_detection_detector_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1172,7 +1249,7 @@ func (x *EvidenceSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EvidenceSample.ProtoReflect.Descriptor instead.
 func (*EvidenceSample) Descriptor() ([]byte, []int) {
-	return file_detection_detector_proto_rawDescGZIP(), []int{10}
+	return file_detection_detector_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *EvidenceSample) GetObservedAt() *timestamppb.Timestamp {
@@ -1208,14 +1285,23 @@ var File_detection_detector_proto protoreflect.FileDescriptor
 const file_detection_detector_proto_rawDesc = "" +
 	"\n" +
 	"\x18detection/detector.proto\x12\tdetection\x1a\x1fgoogle/protobuf/timestamp.proto\"\x11\n" +
-	"\x0fGetStateRequest\"\xb8\x02\n" +
+	"\x0fGetStateRequest\"\xef\x02\n" +
 	"\x05State\x12=\n" +
 	"\fgenerated_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x128\n" +
 	"\vobservation\x18\x02 \x01(\v2\x16.detection.ObservationR\vobservation\x12,\n" +
 	"\asummary\x18\x03 \x01(\v2\x12.detection.SummaryR\asummary\x12.\n" +
 	"\bservices\x18\x04 \x03(\v2\x12.detection.ServiceR\bservices\x12%\n" +
 	"\x05nodes\x18\x05 \x03(\v2\x0f.detection.NodeR\x05nodes\x121\n" +
-	"\tincidents\x18\x06 \x03(\v2\x13.detection.IncidentR\tincidents\"{\n" +
+	"\tincidents\x18\x06 \x03(\v2\x13.detection.IncidentR\tincidents\x125\n" +
+	"\n" +
+	"thresholds\x18\a \x01(\v2\x15.detection.ThresholdsR\n" +
+	"thresholds\"\xc3\x01\n" +
+	"\n" +
+	"Thresholds\x12(\n" +
+	"\x10node_cpu_percent\x18\x01 \x01(\x01R\x0enodeCpuPercent\x12.\n" +
+	"\x13node_memory_percent\x18\x02 \x01(\x01R\x11nodeMemoryPercent\x121\n" +
+	"\x15pod_cpu_limit_percent\x18\x03 \x01(\x01R\x12podCpuLimitPercent\x12(\n" +
+	"\x10probe_latency_ms\x18\x04 \x01(\x01R\x0eprobeLatencyMs\"{\n" +
 	"\vObservation\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12B\n" +
 	"\x0flast_success_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\rlastSuccessAt\x12\x18\n" +
@@ -1338,7 +1424,7 @@ func file_detection_detector_proto_rawDescGZIP() []byte {
 }
 
 var file_detection_detector_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_detection_detector_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_detection_detector_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_detection_detector_proto_goTypes = []any{
 	(ServiceStatus)(0),            // 0: detection.ServiceStatus
 	(InstanceState)(0),            // 1: detection.InstanceState
@@ -1348,52 +1434,54 @@ var file_detection_detector_proto_goTypes = []any{
 	(IncidentState)(0),            // 5: detection.IncidentState
 	(*GetStateRequest)(nil),       // 6: detection.GetStateRequest
 	(*State)(nil),                 // 7: detection.State
-	(*Observation)(nil),           // 8: detection.Observation
-	(*Summary)(nil),               // 9: detection.Summary
-	(*Service)(nil),               // 10: detection.Service
-	(*Instance)(nil),              // 11: detection.Instance
-	(*Node)(nil),                  // 12: detection.Node
-	(*Incident)(nil),              // 13: detection.Incident
-	(*IncidentChange)(nil),        // 14: detection.IncidentChange
-	(*Evidence)(nil),              // 15: detection.Evidence
-	(*EvidenceSample)(nil),        // 16: detection.EvidenceSample
-	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
+	(*Thresholds)(nil),            // 8: detection.Thresholds
+	(*Observation)(nil),           // 9: detection.Observation
+	(*Summary)(nil),               // 10: detection.Summary
+	(*Service)(nil),               // 11: detection.Service
+	(*Instance)(nil),              // 12: detection.Instance
+	(*Node)(nil),                  // 13: detection.Node
+	(*Incident)(nil),              // 14: detection.Incident
+	(*IncidentChange)(nil),        // 15: detection.IncidentChange
+	(*Evidence)(nil),              // 16: detection.Evidence
+	(*EvidenceSample)(nil),        // 17: detection.EvidenceSample
+	(*timestamppb.Timestamp)(nil), // 18: google.protobuf.Timestamp
 }
 var file_detection_detector_proto_depIdxs = []int32{
-	17, // 0: detection.State.generated_at:type_name -> google.protobuf.Timestamp
-	8,  // 1: detection.State.observation:type_name -> detection.Observation
-	9,  // 2: detection.State.summary:type_name -> detection.Summary
-	10, // 3: detection.State.services:type_name -> detection.Service
-	12, // 4: detection.State.nodes:type_name -> detection.Node
-	13, // 5: detection.State.incidents:type_name -> detection.Incident
-	17, // 6: detection.Observation.last_success_at:type_name -> google.protobuf.Timestamp
-	0,  // 7: detection.Service.status:type_name -> detection.ServiceStatus
-	11, // 8: detection.Service.instances:type_name -> detection.Instance
-	1,  // 9: detection.Instance.state:type_name -> detection.InstanceState
-	2,  // 10: detection.Node.status:type_name -> detection.NodeStatus
-	17, // 11: detection.Node.last_heartbeat_at:type_name -> google.protobuf.Timestamp
-	17, // 12: detection.Node.agent_started_at:type_name -> google.protobuf.Timestamp
-	3,  // 13: detection.Incident.rule:type_name -> detection.Rule
-	4,  // 14: detection.Incident.severity:type_name -> detection.Severity
-	5,  // 15: detection.Incident.state:type_name -> detection.IncidentState
-	17, // 16: detection.Incident.started_at:type_name -> google.protobuf.Timestamp
-	17, // 17: detection.Incident.detected_at:type_name -> google.protobuf.Timestamp
-	17, // 18: detection.Incident.last_violation_at:type_name -> google.protobuf.Timestamp
-	17, // 19: detection.Incident.recovered_at:type_name -> google.protobuf.Timestamp
-	15, // 20: detection.Incident.evidence:type_name -> detection.Evidence
-	15, // 21: detection.Incident.recovery_evidence:type_name -> detection.Evidence
-	14, // 22: detection.Incident.changes:type_name -> detection.IncidentChange
-	17, // 23: detection.IncidentChange.at:type_name -> google.protobuf.Timestamp
-	4,  // 24: detection.IncidentChange.severity:type_name -> detection.Severity
-	16, // 25: detection.Evidence.samples:type_name -> detection.EvidenceSample
-	17, // 26: detection.EvidenceSample.observed_at:type_name -> google.protobuf.Timestamp
-	6,  // 27: detection.Detector.GetState:input_type -> detection.GetStateRequest
-	7,  // 28: detection.Detector.GetState:output_type -> detection.State
-	28, // [28:29] is the sub-list for method output_type
-	27, // [27:28] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	18, // 0: detection.State.generated_at:type_name -> google.protobuf.Timestamp
+	9,  // 1: detection.State.observation:type_name -> detection.Observation
+	10, // 2: detection.State.summary:type_name -> detection.Summary
+	11, // 3: detection.State.services:type_name -> detection.Service
+	13, // 4: detection.State.nodes:type_name -> detection.Node
+	14, // 5: detection.State.incidents:type_name -> detection.Incident
+	8,  // 6: detection.State.thresholds:type_name -> detection.Thresholds
+	18, // 7: detection.Observation.last_success_at:type_name -> google.protobuf.Timestamp
+	0,  // 8: detection.Service.status:type_name -> detection.ServiceStatus
+	12, // 9: detection.Service.instances:type_name -> detection.Instance
+	1,  // 10: detection.Instance.state:type_name -> detection.InstanceState
+	2,  // 11: detection.Node.status:type_name -> detection.NodeStatus
+	18, // 12: detection.Node.last_heartbeat_at:type_name -> google.protobuf.Timestamp
+	18, // 13: detection.Node.agent_started_at:type_name -> google.protobuf.Timestamp
+	3,  // 14: detection.Incident.rule:type_name -> detection.Rule
+	4,  // 15: detection.Incident.severity:type_name -> detection.Severity
+	5,  // 16: detection.Incident.state:type_name -> detection.IncidentState
+	18, // 17: detection.Incident.started_at:type_name -> google.protobuf.Timestamp
+	18, // 18: detection.Incident.detected_at:type_name -> google.protobuf.Timestamp
+	18, // 19: detection.Incident.last_violation_at:type_name -> google.protobuf.Timestamp
+	18, // 20: detection.Incident.recovered_at:type_name -> google.protobuf.Timestamp
+	16, // 21: detection.Incident.evidence:type_name -> detection.Evidence
+	16, // 22: detection.Incident.recovery_evidence:type_name -> detection.Evidence
+	15, // 23: detection.Incident.changes:type_name -> detection.IncidentChange
+	18, // 24: detection.IncidentChange.at:type_name -> google.protobuf.Timestamp
+	4,  // 25: detection.IncidentChange.severity:type_name -> detection.Severity
+	17, // 26: detection.Evidence.samples:type_name -> detection.EvidenceSample
+	18, // 27: detection.EvidenceSample.observed_at:type_name -> google.protobuf.Timestamp
+	6,  // 28: detection.Detector.GetState:input_type -> detection.GetStateRequest
+	7,  // 29: detection.Detector.GetState:output_type -> detection.State
+	29, // [29:30] is the sub-list for method output_type
+	28, // [28:29] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_detection_detector_proto_init() }
@@ -1401,16 +1489,16 @@ func file_detection_detector_proto_init() {
 	if File_detection_detector_proto != nil {
 		return
 	}
-	file_detection_detector_proto_msgTypes[5].OneofWrappers = []any{}
-	file_detection_detector_proto_msgTypes[9].OneofWrappers = []any{}
+	file_detection_detector_proto_msgTypes[6].OneofWrappers = []any{}
 	file_detection_detector_proto_msgTypes[10].OneofWrappers = []any{}
+	file_detection_detector_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_detection_detector_proto_rawDesc), len(file_detection_detector_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

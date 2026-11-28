@@ -68,6 +68,10 @@ func toProto(st detect.State) *detpb.State {
 		Observation: &detpb.Observation{
 			Ok: st.Observation.OK, LastSuccessAt: timestamp(st.Observation.LastSuccessAt), Message: st.Observation.Message,
 		},
+		Thresholds: &detpb.Thresholds{
+			NodeCpuPercent: st.Thresholds.NodeCPUPercent, NodeMemoryPercent: st.Thresholds.NodeMemoryPercent,
+			PodCpuLimitPercent: st.Thresholds.PodCPULimitPercent, ProbeLatencyMs: st.Thresholds.ProbeLatencyMs,
+		},
 		Summary: &detpb.Summary{
 			Nodes: uint32(st.Summary.Nodes), Services: uint32(st.Summary.Services),
 			Up: uint32(st.Summary.Up), Warn: uint32(st.Summary.Warn), Down: uint32(st.Summary.Down),
