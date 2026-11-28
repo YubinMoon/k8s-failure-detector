@@ -1,7 +1,6 @@
 # Detection Engine
 
 > 상태: **구현**. 단위 테스트까지 마쳤고, 클러스터 연동 검증은 Web UI를 구현한 뒤에 합니다.
-
 Detection Engine은 클러스터에 **하나만** 배포됩니다. 판정 주기마다 Metrics Collector에서 최근 관측값을 조회하고, 규칙에 따라 리소스 과부하, 서비스 중단, 통신 지연·실패, 노드 연락 두절을 판정합니다. 판정 결과(서비스·노드 상태, 장애 기록과 판정 근거)는 Dashboard가 gRPC로 가져갑니다. Detection Engine은 직접 측정하지 않고, 원본 관측값도 저장하지 않습니다.
 
 ## 목차
@@ -83,7 +82,10 @@ Detection Engine은 Go로 작성한 프로그램 하나이며, Agent·Collector�
 
 Agent 보고 1건(한 노드, 한 관측 시각)은 그 노드에 있는 대상마다 샘플 1개가 됩니다.
 
-- **Pod 샘플**: 같은 보고의 `pods`, `containers`, `probes` 행을 (`node`, `observed_at`, Pod)로 묶습니다. phase, ready, 헬스체크 결과와 지연, 컨테이너 CPU 합을 담습니다. 컨테이너 하나라도 CPU 값이 비어 있으면 그 샘플의 Pod CPU도 비웁니다. 일부만 더한 값은 실제보다 작기 때문입니다.
+- **Pod 샘플**: 같은 보고의 `pods`, `containers`, `probes` 행을 (`node`, `observed_at`, Pod)로 묶습니다. phase, ready, 헬스체크 결과와 지연, Pod CPU 사용률(limit 대비 %)을 담습니다.
+  - **Pod CPU 사용률**: CPU limit이 있는 컨테이너마다 `cpu_millicores ÷ cpu_limit_millicores × 100`을 구하고 가장 높은 값을 씁니다. limit은 컨테이너마다 걸리므로, 한 컨테이너가 limit에 닿으면 같은 Pod의 다른 컨테이너가 한가해도 그 컨테이너는 느려지기 때문입니다.
+  - **limit이 없는 컨테이너**: 비율을 낼 수 없으므로 뺍니다. limit 값이 0 이하여도 같습니다.
+  - **비우는 경우**: limit이 있는 컨테이너 중 하나라도 CPU 값이 비어 있거나, limit이 있는 컨테이너가 없으면 Pod CPU 사용률을 비웁니다. 일부 컨테이너만 보고 정한 값은 실제보다 작을 수 있기 때문입니다.
 - **노드 샘플**: `reports` 행의 CPU 사용률과 메모리 사용률입니다.
 - **노드 사이 경로 샘플**: `node_probes` 행의 TCP 결과와 연결 시간입니다(출발 노드 → 대상 노드).
 - **Heartbeat**: 샘플로 세지 않고, 노드별 마지막 수신 시각(`received_at`)과 Agent 시작 시각(`started_at`)만 씁니다.
@@ -123,11 +125,11 @@ Heartbeat 규칙만 샘플 개수 대신 시간(`STALE_AFTER`)으로 판정합�
 
 CPU 부하 실험(E1)에 대응합니다.
 
-- **`cpu_high` (서비스)**: Pod CPU(컨테이너 합, millicores)가 `POD_CPU_HIGH_MILLICORES`(기본 150m) 이상입니다.
+- **`cpu_high` (서비스)**: Pod CPU 사용률(limit 대비 %, 3절 "샘플")이 `POD_CPU_HIGH_PERCENT`(기본 80%) 이상입니다.
 - **`cpu_high` (노드)**: 노드 CPU 사용률이 `NODE_CPU_HIGH_PERCENT`(기본 90%) 이상입니다.
 - **`memory_high` (노드)**: 노드 메모리 사용률이 `NODE_MEMORY_HIGH_PERCENT`(기본 90%) 이상입니다.
 - **서비스 단위 장애**: Pod CPU 규칙은 Pod가 아니라 서비스 단위로 장애를 엽니다. 서비스의 인스턴스 중 하나라도 발생 조건을 만족하면 열고, 지금 보고되는 모든 인스턴스가 복구 조건을 만족하면 닫습니다. 근거에는 해당 Pod와 노드를 적습니다. Pod 단위로 열면 Pod가 다시 만들어질 때 이름이 바뀌어, 옛 Pod의 장애를 닫을 근거가 사라지기 때문입니다.
-- **Pod CPU 기준값**: Online Boutique 매니페스트는 컨테이너마다 CPU limit을 둡니다. 부하를 걸어도 사용량은 limit을 넘지 못하므로, 기준값은 대상 서비스의 limit보다 낮고 정상 사용량보다 높아야 합니다. 기본값은 배포 매니페스트의 limit과 정상 상태 측정값을 보고 정합니다.
+- **Pod CPU 기준값**: Online Boutique(v0.10.7) 매니페스트는 컨테이너마다 CPU limit을 두지만 값은 서비스마다 다릅니다(대부분 200m, adservice·cartservice 300m, redis-cart 125m). limit 대비 비율로 판정하면 서비스마다 기준을 따로 두지 않아도 됩니다. 부하를 걸어도 사용량은 limit을 넘지 못해 100% 가까이에서 멈추므로, 기준값은 100%보다 낮고 정상 사용률보다 높아야 합니다. 기본값 80%는 초기값이며 정상 상태 측정값을 보고 조정합니다.
 - **심각도**: warning입니다. 서비스·노드 상태는 WARN이 됩니다.
 
 ### 4.2 서비스 중단과 통신 실패
@@ -267,14 +269,14 @@ Incident:
 
 Evidence:
   source: string                  # 값의 출처: agent_probe, cgroup, procfs, kubernetes_api, heartbeat, node_probe
-  metric: string                  # 예: pod_cpu_millicores, probe_result, probe_latency_ms, tcp_latency_ms
+  metric: string                  # 예: pod_cpu_limit_percent, probe_result, probe_latency_ms, tcp_latency_ms
   threshold: optional double      # 기준값, 결과 분류로 판정하는 규칙은 비움
   required: optional uint32       # 필요한 연속 샘플 수 (N 또는 M), 시간으로 판정하는 Heartbeat 규칙은 비움
   note: string                    # 판정 이유, 예: "timeout 3회 연속, ready=true → 통신 실패"
   samples:                        # 판정에 쓴 최근 샘플
     - observed_at: timestamp
       target: string              # Pod, 노드, 경로
-      value: optional double      # 측정값 (ms, millicores, %)
+      value: optional double      # 측정값 (ms, %, s)
       result: optional string     # 결과 분류 (ok, timeout, refused 등)
 ```
 
@@ -362,7 +364,7 @@ State:
 - **필수(기본값 없음)**: `COLLECTOR_ADDR`(`host:port`)
 - **주기·조회**: `EVAL_INTERVAL`(5s), `LOOKBACK`(60s), `QUERY_TIMEOUT`(3s), `STALE_AFTER`(20s)
 - **연속 횟수**: `FIRE_COUNT`(3), `RECOVER_COUNT`(3)
-- **리소스 기준**: `NODE_CPU_HIGH_PERCENT`(90), `NODE_MEMORY_HIGH_PERCENT`(90), `POD_CPU_HIGH_MILLICORES`(150)
+- **리소스 기준**: `NODE_CPU_HIGH_PERCENT`(90), `NODE_MEMORY_HIGH_PERCENT`(90), `POD_CPU_HIGH_PERCENT`(80)
 - **통신 기준**: `PROBE_LATENCY_HIGH_MS`(100), `NODE_RTT_HIGH_MS`(50)
 - **판정 대상**: `TARGET_NAMESPACES`(빈 값이면 모든 namespace, 쉼표로 구분)
 - **보관**: `INCIDENT_HISTORY`(100)
@@ -393,7 +395,7 @@ State:
 단계마다 테스트를 먼저 쓰고 실패를 확인한 뒤 구현합니다. 현재 시각은 함수(`now func() time.Time`)로 받아 테스트에서 고정하고, Collector 응답은 테스트에서 직접 만듭니다. 각 단계가 끝나면 `gofmt -l .`, `go vet ./...`, `golangci-lint run ./...`, `go test -count=1 ./...`를 차례로 통과시킵니다. 아래 1~9단계의 단위 테스트는 모두 작성했고 통과했습니다. 클러스터 연동 검증은 Web UI까지 구현한 뒤 합니다.
 
 1. **설정** (`internal/config/detector.go`): 기본값, 필수값 누락, 범위와 값 사이 관계 검사
-2. **샘플 정리** (`sample.go`): 같은 보고의 Pod·컨테이너·헬스체크 묶기, 컨테이너 일부 값이 비었을 때 Pod CPU 비움, 판정 대상 namespace 거르기, 관측 시각 순서
+2. **샘플 정리** (`sample.go`): 같은 보고의 Pod·컨테이너·헬스체크 묶기, Pod CPU 사용률(컨테이너 중 가장 높은 limit 대비 비율), limit 없는 컨테이너 제외, 일부 값이 비었을 때 Pod CPU 비움, 판정 대상 namespace 거르기, 관측 시각 순서
 3. **연속 판정** (`rule.go`): 최근 N개 위반이면 발생, N−1개면 발생하지 않음, 위반·정상이 섞이면 유지, 값 없는 샘플 건너뜀, 오래된 샘플이면 보류
 4. **장애 기록** (`incident.go`): 같은 (규칙, 대상)의 중복 억제, 심각도 변경 기록, 복구 시각과 근거, 닫힌 장애 개수 제한, 재발 시 새 번호
 5. **리소스 규칙** (`rule.go`): 노드 CPU·메모리, 서비스 CPU, Pod가 바뀌어도 서비스 장애가 유지되고 복구됨
@@ -409,8 +411,8 @@ State:
 - **짧은 장애**: 위반 샘플 N개가 쌓이기 전에 끝나는 장애(기본값에서 약 10~15초보다 짧은 장애)는 탐지하지 않습니다. 오탐을 줄이기 위한 선택입니다.
 - **ready의 늦은 반영**: 통신 실패와 서비스 중단을 ready 값으로 나누는데, kubelet이 ready를 바꾸기까지 시간이 걸립니다. 그래서 프로세스가 멈춘 직후 얼마 동안은 통신 실패로 분류될 수 있습니다. 분류는 판정 주기마다 다시 정하므로 ready가 바뀌면 서비스 중단으로 바뀝니다.
 - **종료 중인 Pod**: 보고에 종료 중 표시가 없습니다. 롤링 업데이트나 Pod 삭제 때 끝나 가는 Pod의 헬스체크 실패가 일부 인스턴스 실패(WARN)로 잡힐 수 있습니다.
-- **CPU limit을 모름**: 보고에 컨테이너 CPU limit이 없어 Pod CPU 기준을 절대값(millicores) 하나로 둡니다. 서비스마다 limit과 정상 사용량이 달라 한 값으로 모든 서비스에 맞추기 어려울 수 있습니다.
-- **Pod 메모리 규칙 없음**: 같은 이유로 기준을 정할 수 없어 두지 않습니다. 컨테이너가 메모리 limit을 넘으면 OOM으로 종료된 뒤 다시 시작하므로, 그동안의 헬스체크 실패로 드러납니다.
+- **CPU limit이 없는 컨테이너**: limit 대비 비율을 낼 수 없어 서비스 CPU 규칙에서 뺍니다. 그런 서비스의 CPU 부하는 노드 CPU 규칙(노드 전체 사용률)으로만 드러납니다.
+- **Pod 메모리 규칙 없음**: 보고에 메모리 limit이 없어 기준을 정할 수 없으므로 두지 않습니다. 컨테이너가 메모리 limit을 넘으면 OOM으로 종료된 뒤 다시 시작하므로, 그동안의 헬스체크 실패로 드러납니다.
 - **재시작 시 기록 초기화**: 장애 기록과 노드·서비스 목록이 메모리에만 있어 Detection Engine이 다시 시작하면 사라집니다. 시작 시점보다 `LOOKBACK` 넘게 전에 멈춘 노드나 사라진 서비스는 알지 못합니다.
 - **사라진 대상**: 한 번 본 노드와 서비스는 Detection Engine이 다시 시작할 때까지 목록에 남습니다. 일부러 뺀 노드나 서비스도 장애로 남습니다.
 - **시계 차이**: Heartbeat 두절은 Collector 시계(`received_at`)를, 샘플의 최근성은 노드 시계(`observed_at`)를 Detection Engine 시계와 비교합니다. 시계가 수 초 이상 어긋나면 판정이 늦거나 빨라질 수 있습니다.

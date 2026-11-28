@@ -1,7 +1,6 @@
 # Monitoring Agent
 
 > 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 Web UI까지 구현한 뒤 작성합니다.
-
 Monitoring Agent는 Kubernetes의 각 노드에 **DaemonSet**으로 하나씩 배포되어, 그 노드와 노드 위의 Pod·컨테이너를 관측하고 결과를 Metrics Collector로 전송합니다. 관측 대상 애플리케이션의 소스코드나 설정은 변경하지 않습니다.
 
 ## 목차
@@ -77,6 +76,7 @@ Agent는 Go로 작성한 프로그램 하나입니다. 진입점 `cmd/agent`가 
 **컨테이너**
 
 - CPU 사용량: millicores, cgroup `cpu.stat`
+- CPU limit: millicores, Pod spec의 `resources.limits.cpu` (Kubernetes API)
 - 메모리 사용량: bytes, cgroup `memory.current`
 
 **Pod**
@@ -103,7 +103,8 @@ Agent는 Go로 작성한 프로그램 하나입니다. 진입점 `cmd/agent`가 
 - **카운터 리셋**: 값이 줄어들면(컨테이너 재시작 등) 그 구간을 버리고 리셋으로 표시합니다.
 - **누락은 0이 아님**: 읽기 실패나 대상 없음은 0으로 채우지 않고, 값을 비운 채 사유(`first_sample`, `counter_reset`, `cgroup_not_found`, `read_error` 등)를 함께 보냅니다.
 - **출처 구분**: Kubernetes API의 메타데이터(ready 등)와 Agent가 직접 관측한 값(Probe 결과)을 구분해 보냅니다.
-- **비율은 보내지 않음**: 컨테이너 CPU·메모리는 limit 설정과 관계없이 사용량 값만 보냅니다. 노드 대비 사용 비율은 화면에서 같은 보고에 담긴 노드 코어 수와 총 메모리로 계산합니다.
+- **비율은 보내지 않음**: 컨테이너 CPU·메모리 사용량과 CPU limit을 받은 값 그대로 보내고 비율은 계산하지 않습니다. limit 대비 CPU 사용률은 Detection Engine이, 노드 대비 사용 비율은 화면에서 같은 보고에 담긴 노드 코어 수와 총 메모리로 계산합니다.
+- **CPU limit이 없는 컨테이너**: limit이 없거나 0이면 limit 값을 비웁니다. 수집 실패가 아니라 설정이 없는 것이므로 `missing`에 사유를 남기지 않습니다.
 
 ## 4. 다른 컨테이너의 데이터를 가져오는 방법
 
@@ -155,6 +156,7 @@ kubelet은 Pod와 컨테이너마다 cgroup 디렉터리를 만듭니다. system
 - **노드 대비 %** (화면에서 계산):
   - CPU: `컨테이너 millicores ÷ (노드 코어 수 × 1000) × 100`. 예: 4코어 노드에서 12.5m는 약 0.31%입니다.
   - 메모리: `컨테이너 memory.current ÷ 노드 MemTotal × 100`
+- **limit 대비 %** (Detection Engine에서 계산): `컨테이너 millicores ÷ CPU limit millicores × 100`. 예: limit 200m에서 150m는 75%입니다. limit은 cgroup `cpu.max`에도 있지만, 수집 주기마다 이미 가져오는 Pod 목록의 `resources.limits.cpu`를 씁니다.
 
 실제 경로는 환경마다 다릅니다. 예를 들어 개발용 kind 클러스터는 kubelet의 `cgroupRoot`가 `/kubelet`이라 아래처럼 접두어가 붙습니다.
 
@@ -255,7 +257,7 @@ TCP 연결 응답은 커널이 처리하므로 앱이 멈춰 있어도 TCP Probe
 Agent와 Collector가 주고받는 메시지의 구성입니다. 실제 정의는 protobuf(`.proto`)로 하고, 여기서는 읽기 쉽게 YAML로 나타냅니다.
 
 - **타입**: `string`, `uint32`, `uint64`, `double`, `bool`, `timestamp`는 protobuf 타입입니다. `[Report]`처럼 대괄호로 적거나 `-`로 시작하는 항목은 여러 개를 담는 목록이고, `enum(...)`은 가질 수 있는 값입니다.
-- **`optional`**: 값이 없을 수 있는 필드입니다. 값이 없으면 0으로 채우지 않고 비운 뒤, `missing`에 사유를 남깁니다. Probe 실패는 `result`로 구분합니다.
+- **`optional`**: 값이 없을 수 있는 필드입니다. 값이 없으면 0으로 채우지 않고 비운 뒤, `missing`에 사유를 남깁니다. Probe 실패는 `result`로 구분합니다. CPU limit은 설정이 없으면 사유 없이 비웁니다.
 - **출처**: 주석에 `Kubernetes API`라고 적은 필드는 Kubernetes가 알려 준 메타데이터이고, 측정값은 Agent가 직접 관측한 값입니다.
 
 ```yaml
@@ -309,8 +311,9 @@ Report:
       containers:
         - name: string
           container_id: string
-          cpu_millicores: optional double  # millicores, cgroup cpu.stat
-          memory_bytes: optional uint64    # bytes, cgroup memory.current
+          cpu_millicores: optional double        # millicores, cgroup cpu.stat
+          cpu_limit_millicores: optional double  # millicores, Kubernetes API (resources.limits.cpu), limit이 없으면 비움
+          memory_bytes: optional uint64          # bytes, cgroup memory.current
 
   probes:                                # 헬스체크 (Agent → 자기 노드 Pod)
     - target_pod: string
@@ -403,6 +406,7 @@ Heartbeat:
 - **다른 Agent 목록**: 자기 노드 제외, Pod 재생성 시 주소 교체, 교체 중 같은 노드에 Agent가 둘일 때 하나만 사용
 - **전송 큐**: 테스트용 gRPC 서버로 Collector 연결 불가·응답 지연 시 큐에 두고 다음 주기에 재전송, 형식 오류 시 묶음을 버리고 다음 묶음 전송, 한 묶음 최대 20건, 큐 초과 시 오래된 데이터 버림
 - **Heartbeat**: 실패해도 다시 보내지 않고 순번을 늘림, 보고 전송 실패와 버린 수가 Heartbeat에 실림
+- **CPU limit**: `resources.limits.cpu`를 millicores로 바꿈(`200m`, `1`), limit이 없거나 0이면 비우고 `missing`에 남기지 않음, cgroup을 읽지 못해도 limit은 채움
 - **메시지 변환**: 값이 없는 필드와 0이 구분되어 전달됨
 - **설정 검증**: 음수 주기, 주기보다 긴 제한 시간 등 잘못된 값 거부
 

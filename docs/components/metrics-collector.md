@@ -1,7 +1,6 @@
 # Metrics Collector
 
 > 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 Web UI까지 구현한 뒤 작성합니다.
-
 Metrics Collector는 클러스터에 **하나만** 배포되어, 모든 노드의 Monitoring Agent가 보낸 보고와 Heartbeat를 받아 검사·정규화한 뒤 SQLite 파일에 저장합니다. Detection Engine은 저장된 관측값을 Collector에 조회해 장애를 판정합니다. Collector는 측정이나 장애 판정을 하지 않습니다.
 
 ## 목차
@@ -105,7 +104,7 @@ Collector는 Agent의 다음 전송 동작에 맞춰야 합니다.
 
 다음 경우에는 거부하지 않습니다.
 
-- **`optional` 측정값이 비어 있음**: 정상적인 "값 없음"입니다. 사유는 `missing`으로 따로 옵니다.
+- **`optional` 측정값이 비어 있음**: 정상적인 "값 없음"입니다. 사유는 `missing`으로 따로 옵니다. 컨테이너 CPU limit은 limit이 없는 것이므로 사유 없이 비어 있습니다.
 - **관측 시각이 Collector 시계와 많이 다름**: 늦게 도착한 보고인지 노드 시계가 어긋난 것인지 Collector가 구분할 수 없습니다. 그대로 저장하고 수신 시각을 함께 남깁니다.
 - **처음 보는 Agent나 노드**: Collector는 Agent 목록을 미리 갖고 있지 않습니다. Kubernetes 노드 목록과의 대조는 Detection Engine이 합니다.
 - **빈 묶음**: 저장할 것이 없으므로 아무것도 하지 않고 성공을 돌려줍니다.
@@ -191,6 +190,7 @@ containers:                                # 보고의 pods[].containers
   name: string
   container_id: string                     # 아직 없으면 빈 값
   cpu_millicores: optional double          # millicores
+  cpu_limit_millicores: optional double    # millicores, 비어 있으면 limit 없음
   memory_bytes: optional uint64            # bytes
 
 probes:                                    # 헬스체크 (보고의 probes)
