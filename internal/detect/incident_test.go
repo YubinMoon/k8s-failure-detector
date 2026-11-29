@@ -1,6 +1,11 @@
 package detect
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"testing"
+)
 
 func finding(severity, title string, last int) Finding {
 	return Finding{
@@ -122,5 +127,32 @@ func TestBookNoSeverityDowngrade(t *testing.T) {
 	}
 	if inc.Evidence.Note != "cart 일부 실패" || !inc.LastViolationAt.Equal(at(15)) {
 		t.Errorf("근거와 마지막 위반 시각은 최신이어야 한다: %q, %v", inc.Evidence.Note, inc.LastViolationAt)
+	}
+}
+
+// 변경 로그에는 같은 판정의 제목과 근거가 함께 담겨야 한다(근거를 바꾼 뒤에 로그를 남긴다).
+func TestBookChangeLogHasLatestEvidence(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
+	b := newBook(10)
+	b.fire(finding(Warning, "cart 일부 실패", 10), at(11))
+	buf.Reset()
+	b.fire(finding(Critical, "cart 전체 실패", 15), at(16))
+
+	var line struct {
+		Msg      string   `json:"msg"`
+		Incident Incident `json:"incident"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("로그를 읽지 못함: %v (%s)", err, buf.String())
+	}
+	if line.Msg != "incident changed" || line.Incident.Title != "cart 전체 실패" {
+		t.Fatalf("변경 로그 = %s", buf.String())
+	}
+	if line.Incident.Evidence.Note != "cart 전체 실패" || !line.Incident.LastViolationAt.Equal(at(15)) {
+		t.Errorf("변경 로그의 근거가 이전 판정의 것이다: %q, %v", line.Incident.Evidence.Note, line.Incident.LastViolationAt)
 	}
 }

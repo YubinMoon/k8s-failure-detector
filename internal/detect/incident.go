@@ -106,18 +106,22 @@ func (b *book) fire(f Finding, now time.Time) {
 		// Heartbeat는 아직 오지 않음) 낮은 분류가 나오는데, 이때 장애 기록이 낮은 심각도로 남지 않도록
 		// 제목과 심각도는 그대로 두고 근거만 최신으로 바꾼다.
 		downgrade := inc.Severity == Critical && f.Severity == Warning
-		if !downgrade && (inc.Severity != f.Severity || inc.Title != f.Title) {
+		changed := !downgrade && (inc.Severity != f.Severity || inc.Title != f.Title)
+		if changed {
 			note := inc.Severity + " → " + f.Severity
 			if inc.Title != f.Title {
 				note = inc.Title + " → " + f.Title
 			}
 			inc.Changes = append(inc.Changes, Change{At: now, Severity: f.Severity, Note: note})
 			inc.Severity, inc.Title = f.Severity, f.Title
-			slog.Info("incident changed", "incident", *inc)
 		}
 		inc.LastViolationAt = f.LastViolationAt
 		inc.Affected = f.Affected
 		inc.Evidence = f.Evidence
+		if changed {
+			// 근거를 바꾼 뒤에 남겨야 로그의 제목과 근거가 같은 판정에서 나온다.
+			slog.Info("incident changed", "incident", *inc)
+		}
 		return
 	}
 
