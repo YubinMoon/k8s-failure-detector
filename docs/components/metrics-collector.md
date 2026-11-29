@@ -24,7 +24,7 @@ Collector는 다음 경로로 데이터를 주고받습니다.
 - **Detection Engine·Dashboard → Collector**: Detection Engine은 판정을 위해, Dashboard는 메트릭 그래프를 위해 기간을 정해 저장된 관측값을 gRPC로 조회합니다.
 - **Collector 자신**: 보존 기간이 지난 데이터를 주기적으로 지웁니다.
 
-Collector가 하는 일은 과제에서 정한 Collector의 역할인 수신(Receive), 정규화(Normalize), 저장(Store), 조회(Query), 보존(Retention)입니다.
+Collector가 하는 일은 수신(Receive), 정규화(Normalize), 저장(Store), 조회(Query), 보존(Retention)입니다.
 
 Collector가 하지 않는 일은 다음과 같습니다.
 
@@ -33,7 +33,7 @@ Collector가 하지 않는 일은 다음과 같습니다.
 - **계산**: 비율, p95, 평균 같은 값을 만들지 않고 받은 값을 그대로 돌려줍니다.
 - **REST**: HTTP(REST) 서버를 두지 않습니다. Agent, Detection Engine, Dashboard와 모두 gRPC로만 통신합니다.
 
-Collector를 여러 개로 나누지 않는 이유는 저장소를 나누고 서로 맞추는 문제가 생기고, 과제의 중앙 Collector 구조와도 다르기 때문입니다.
+Collector를 여러 개로 나누지 않는 이유는 저장소를 나누고 서로 맞추는 문제가 생기기 때문입니다.
 
 ## 2. 코드 구성
 
@@ -331,15 +331,56 @@ QueryResponse:                             # 각 목록은 기준 시각 오름�
 
 > 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
 
-- **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지)
+- **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지). distroless의 `nonroot` 사용자(UID·GID 65532)로 실행합니다.
 - **배포 단위**: Deployment, 복제본 1개
 - **업데이트 방식**: 기존 Pod를 먼저 종료한 뒤 새 Pod를 만듭니다(`Recreate`). 두 Collector가 같은 DB 파일을 동시에 열지 않게 하기 위해서입니다. 교체하는 동안 Agent는 보고를 큐에 보관했다가 다시 보냅니다.
-- **저장 공간**: PersistentVolumeClaim(ReadWriteOnce)을 `/data`에 마운트하고 DB 파일을 `/data/collector.db`에 둡니다. Pod를 다시 만들어도 기록이 남습니다. 클러스터에 쓸 수 있는 저장소 클래스가 없으면 hostPath 볼륨과 노드 고정으로 바꿉니다.
-- **배치 노드**: 제한하지 않습니다.
+- **저장 공간**: PersistentVolumeClaim `collector-data`(ReadWriteOnce, 2Gi)를 `/data`에 마운트하고 DB 파일을 `/data/collector.db`에 둡니다. Pod를 다시 만들어도 기록이 남습니다. PVC에 저장소 클래스를 적지 않아 클러스터의 기본 저장소 클래스를 씁니다. 기본 저장소 클래스가 없는 클러스터는 아래 "저장소 클래스가 없을 때"를 따릅니다.
+- **배치 노드**: 노드 장애 실험 대상 노드(라벨 `failure-detector/node-fault-target`)에는 두지 않고, 그 밖에는 제한하지 않습니다(아래 "노드 장애 실험 대상 노드").
 - **Service**: ClusterIP Service를 두고, Agent의 `COLLECTOR_ADDR`에 이 Service의 주소와 포트를 넣습니다.
 - **상태 확인**: Kubernetes의 gRPC probe로 readiness·liveness를 확인합니다.
-- **권한**: Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 마운트하지 않습니다. root가 아닌 사용자로 실행하고 capability를 모두 제거하며, 쓰기는 `/data`에만 합니다.
+- **권한**: Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 마운트하지 않습니다. root가 아닌 사용자(65532)로 실행하고 capability를 모두 제거하며, 쓰기는 `/data`에만 합니다.
 - **설정**: ConfigMap으로 위 환경 변수를 넣습니다.
+
+### 저장소 클래스가 없을 때
+
+볼륨을 자동으로 만들어 주는 저장소 클래스가 없으면 PVC가 Pending으로 남아 Collector가 뜨지 못합니다. 이때는 Deployment와 PVC는 그대로 두고, 노드 디스크의 디렉터리를 가리키는 PersistentVolume 하나를 직접 만들어 PVC와 묶습니다.
+
+- **볼륨 종류**: `local` PersistentVolume입니다. 정해 둔 노드의 디렉터리를 쓰고, 이 볼륨을 쓰는 Pod는 스케줄러가 그 노드에 놓습니다. 그래서 Deployment에 노드를 따로 적지 않습니다.
+- **노드 지정**: PV는 노드 이름 대신 라벨 `failure-detector/collector-data=true`로 노드를 고릅니다. 배포 전에 Collector를 둘 worker 하나에 이 라벨을 붙입니다. 매니페스트에 노드 이름이 없으므로 클러스터를 다시 만들어도 파일을 고치지 않습니다.
+- **디렉터리와 소유자**: kubelet은 `local` 볼륨의 디렉터리를 만들지 않습니다. 배포 전에 그 노드에서 `/var/lib/failure-detector`를 Collector 사용자(UID·GID 65532) 소유, 권한 700으로 만들어 둡니다. root 소유이면 Collector가 DB 파일을 만들지 못해 시작하자마자 종료합니다.
+- **묶음 고정**: PV의 `claimRef`에 `monitoring/collector-data`를 적어 다른 PVC가 이 볼륨을 가져가지 않게 합니다. PVC를 지워도 디렉터리의 DB 파일은 남습니다(`Retain`).
+- **hostPath를 쓰지 않는 이유**: hostPath 볼륨으로도 같은 디렉터리를 쓸 수 있지만, Deployment의 볼륨과 노드 지정을 클러스터마다 다르게 적어야 합니다. `local` PV를 쓰면 Deployment와 PVC는 어느 클러스터에서나 같고 PV 파일 하나만 더합니다.
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: collector-data
+spec:
+  capacity:
+    storage: 2Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:                           # 이 PVC만 이 볼륨을 씁니다
+    namespace: monitoring
+    name: collector-data
+  local:
+    path: /var/lib/failure-detector   # 배포 전에 65532 소유로 만들어 둡니다
+  nodeAffinity:                       # 라벨을 붙인 노드에서만 씁니다
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: failure-detector/collector-data, operator: In, values: ["true"]}
+```
+
+### 노드 장애 실험 대상 노드
+
+노드를 멈추는 실험에서 Collector가 그 노드에 있으면 수집도 함께 멈춰, 노드 장애와 관측 실패가 섞입니다. 볼륨이 그 노드에 묶여 있으면 Collector가 다른 노드에서 다시 뜨지도 못합니다. 그래서 실험에 쓸 노드를 미리 빼 둡니다.
+
+- **방법**: 실험 대상으로 쓸 worker에 배포 전 라벨 `failure-detector/node-fault-target=true`를 붙입니다. Collector Deployment에는 이 라벨이 없는 노드에만 놓이도록 `nodeAffinity`(`requiredDuringSchedulingIgnoredDuringExecution`, `DoesNotExist`)를 둡니다. Detection Engine과 Dashboard도 같은 조건을 씁니다.
+- **라벨이 없을 때**: 어느 노드에도 라벨이 없으면 아무 제한이 없습니다. 같은 매니페스트를 모든 클러스터에 씁니다.
+- **라벨을 먼저 붙이는 이유**: `nodeAffinity`는 Pod를 놓을 때만 확인합니다. 배포 뒤에 라벨을 붙이면 이미 그 노드에 있는 Pod는 옮겨지지 않습니다.
+- **Agent와 대상 앱**: Agent(DaemonSet)와 Online Boutique는 이 조건을 쓰지 않습니다. 그 노드의 Agent가 멈추고 그 노드의 서비스가 영향을 받는 것이 실험에서 보려는 현상이기 때문입니다.
 
 ## 8. 테스트
 
@@ -359,7 +400,7 @@ QueryResponse:                             # 각 목록은 기준 시각 오름�
 ## 9. 알려진 한계
 
 - **단일 장애 지점**: Collector가 하나뿐이라 Collector가 멈추면 모든 노드의 데이터가 함께 멈춥니다. Agent가 보관할 수 있는 동안(기본 약 10분)의 보고는 나중에 다시 오지만, Heartbeat는 다시 오지 않아 그 구간이 모든 노드에서 함께 빕니다. Detection Engine은 모든 노드의 Heartbeat가 한꺼번에 끊기면 노드 장애가 아니라 Collector 쪽 문제로 봐야 합니다.
-- **Collector가 놓인 노드의 장애**: 그 노드가 멈추면 Collector도 멈추고, Kubernetes가 다른 노드에 다시 만들기까지 몇 분이 걸립니다. ReadWriteOnce 볼륨이 원래 노드에서 떨어지지 않아 새 Pod가 바로 뜨지 못할 수도 있습니다. 노드 장애 실험(E5)은 Collector가 없는 노드에서 하고, 실험 기록에 Collector의 위치를 남깁니다.
+- **Collector가 놓인 노드의 장애**: 그 노드가 멈추면 Collector도 멈춥니다. 볼륨이 그 노드의 디스크에 있으면(`local` 볼륨, kind의 기본 저장소) 노드가 돌아올 때까지 Collector가 다른 노드에서 다시 뜨지 못하고, 네트워크 볼륨이어도 Kubernetes가 다른 노드에 다시 만들기까지 몇 분이 걸립니다. 그래서 노드 장애 실험 대상 노드에는 Collector를 두지 않고(7절), 실험 기록에 Collector의 위치를 남깁니다.
 - **저장과 조회가 차례로 실행됨**: DB 연결이 하나라서 긴 조회가 실행되는 동안 저장이 기다립니다. Agent의 제한 시간(기본 3초)을 넘기면 Agent가 다시 보내므로 데이터를 잃지는 않지만 도착이 늦어집니다.
 - **응답 크기 한도**: 8개 표를 한 번에 돌려주므로 긴 기간을 조회하면 4MiB를 넘어 실패할 수 있습니다.
 - **노드 시계**: 관측 시각은 각 노드의 시계라서 노드 사이 시계가 어긋나면 노드별 시계열도 어긋납니다. Collector는 보정하지 않고 수신 시각만 함께 남깁니다. 수신 시각과 관측 시각의 차이에는 시계 차이와 전송 지연이 섞여 있어 둘을 나눌 수 없습니다.

@@ -24,14 +24,14 @@ Dashboard는 다음 경로로 데이터를 주고받습니다.
 - **Collector → Dashboard**: 선택한 표시 범위의 관측값을 gRPC `Query`로 가져옵니다. Detection Engine이 쓰는 것과 같은 호출이며, Collector는 바꾸지 않습니다.
 - **Dashboard → 브라우저**: 완성한 HTML을 HTTP로 돌려줍니다. 브라우저는 Dashboard에만 접속합니다.
 
-Dashboard가 하는 일은 One-Screen Dashboard 요구사항인 전체 상태 요약, 서비스별 UP/WARN/DOWN, 핵심 메트릭의 최근 추이, 현재·최근 장애와 판정 근거를 한 화면에 보여 주는 것입니다.
+Dashboard가 하는 일은 전체 상태 요약, 서비스별 UP/WARN/DOWN, 핵심 메트릭의 최근 추이, 현재·최근 장애와 판정 근거를 한 화면에 보여 주는 것입니다.
 
 Dashboard가 하지 않는 일은 다음과 같습니다.
 
 - **판정**: 상태와 장애를 직접 정하지 않고 Detection Engine의 결과를 그대로 표시합니다. 메트릭 값이 기준을 넘어도 Dashboard가 상태 색을 바꾸지 않습니다. 화면의 상태와 장애 기록이 한 곳에서 나오게 하기 위해서입니다. 그래프의 기준선도 Dashboard에 따로 설정하지 않고, Detection Engine이 준 기준값(`thresholds`)으로 그립니다.
 - **저장**: 관측값을 보관하지 않고 화면 요청마다 Collector에 다시 조회합니다. 메모리에 두는 것은 마지막으로 받은 판정 결과 하나뿐입니다(6절).
 - **Kubernetes API 조회**: Kubernetes API를 부르지 않습니다.
-- **토폴로지 그래프**: 서비스 사이 호출 관계 그래프는 보너스 항목이라 기본 화면에 넣지 않습니다.
+- **토폴로지 그래프**: 서비스 사이 호출 관계 그래프는 넣지 않습니다. 지금은 서비스 사이 호출 관계를 수집하지 않기 때문입니다.
 
 ## 2. 코드 구성
 
@@ -210,6 +210,7 @@ HTML의 `<meta http-equiv="refresh">`로 `REFRESH_INTERVAL`(기본 5초)마다 �
 - **Service**: HTTP 포트를 엽니다. 브라우저가 클러스터 밖에서 접속하는 방법(NodePort, `kubectl port-forward` 등)은 배포 파일을 작성할 때 정합니다.
 - **상태 확인**: Kubernetes의 HTTP probe로 `/healthz`를 확인합니다(liveness·readiness).
 - **권한**: Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 마운트하지 않습니다. root가 아닌 사용자로 실행하고, capability를 모두 제거하고, 파일 시스템은 읽기 전용으로 둡니다.
+- **배치 노드**: 노드 장애 실험 대상 노드(라벨 `failure-detector/node-fault-target`)에는 두지 않고, 그 밖에는 제한하지 않습니다. 그 노드에 있으면 실험 중 화면도 멈추기 때문입니다. 방법은 [Metrics Collector 문서](metrics-collector.md#노드-장애-실험-대상-노드)와 같습니다.
 - **설정**: ConfigMap으로 위 환경 변수를 넣습니다.
 
 ## 8. 구현 순서와 테스트

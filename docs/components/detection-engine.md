@@ -24,7 +24,7 @@ Detection Engine은 다음 경로로 데이터를 주고받습니다.
 - **Detection Engine → Dashboard**: 현재 상태와 장애 기록을 gRPC `GetState`로 제공합니다. CPU·메모리·지연 같은 메트릭은 Dashboard가 Collector에서 직접 조회합니다.
 - **Detection Engine → 로그**: 장애가 열리거나 바뀌거나 닫힐 때마다 근거를 담은 로그를 한 줄씩 남깁니다.
 
-Detection Engine이 하는 일은 과제에서 정한 역할인 리소스 이상(Resource Anomaly), 서비스 장애(Service Failure), 통신 저하(Communication Degradation) 판정과 장애 이력(Incident History) 관리입니다.
+Detection Engine이 하는 일은 리소스 이상(Resource Anomaly), 서비스 장애(Service Failure), 통신 저하(Communication Degradation) 판정과 장애 이력(Incident History) 관리입니다.
 
 Detection Engine이 하지 않는 일은 다음과 같습니다.
 
@@ -119,11 +119,11 @@ Heartbeat 규칙만 샘플 개수 대신 시간(`STALE_AFTER`)으로 판정합�
 
 ## 4. 탐지 규칙
 
-기준값은 모두 설정값이며(7절), 과제 화면 예시의 수치를 그대로 쓰지 않습니다. 기본값은 초기값이고, 정상 상태의 측정값을 확인한 뒤 조정합니다.
+기준값은 모두 설정값이며(7절), 기본값은 초기값입니다. 정상 상태의 측정값을 확인한 뒤 조정합니다.
 
 ### 4.1 리소스 과부하
 
-CPU 부하 실험(E1)에 대응합니다.
+CPU 부하 실험에 대응합니다.
 
 - **`cpu_high` (서비스)**: Pod CPU 사용률(limit 대비 %, 3절 "샘플")이 `POD_CPU_HIGH_PERCENT`(기본 80%) 이상입니다.
 - **`cpu_high` (노드)**: 노드 CPU 사용률이 `NODE_CPU_HIGH_PERCENT`(기본 90%) 이상입니다.
@@ -134,7 +134,7 @@ CPU 부하 실험(E1)에 대응합니다.
 
 ### 4.2 서비스 중단과 통신 실패
 
-Pod·프로세스 중지 실험(E2)과 서비스 간 연결 차단 실험(E4)에 대응합니다. 규칙 이름은 `service_unavailable`이며 서비스마다 판정합니다.
+Pod·프로세스 중지 실험과 서비스 간 연결 차단 실험에 대응합니다. 규칙 이름은 `service_unavailable`이며 서비스마다 판정합니다.
 
 **인스턴스(Pod) 샘플 분류**
 
@@ -170,7 +170,7 @@ Pod·프로세스 중지 실험(E2)과 서비스 간 연결 차단 실험(E4)에
 
 ### 4.3 응답 지연
 
-네트워크 지연 실험(E3) 중 Pod에 지연을 거는 경우에 대응합니다.
+네트워크 지연 실험 중 Pod에 지연을 거는 경우에 대응합니다.
 
 - **`latency_high` (서비스)**: 인스턴스의 최근 N개 헬스체크 지연이 모두 `PROBE_LATENCY_HIGH_MS`(기본 100ms) 이상입니다.
 - **지연이 있는 샘플만 사용**: 결과가 `ok`인 샘플의 지연만 씁니다. 실패한 헬스체크는 지연 값이 없으므로 건너뛰며, 4.2절에서 판정합니다.
@@ -180,7 +180,7 @@ Pod·프로세스 중지 실험(E2)과 서비스 간 연결 차단 실험(E4)에
 
 ### 4.4 노드 사이 통신
 
-네트워크 지연 실험(E3) 중 노드에 지연을 거는 경우와 노드 장애 실험(E5)에 대응합니다. 규칙 이름은 `node_network_degraded`입니다.
+네트워크 지연 실험 중 노드에 지연을 거는 경우와 노드 장애 실험에 대응합니다. 규칙 이름은 `node_network_degraded`입니다.
 
 - **경로 샘플의 위반**: TCP 결과가 `timeout`이나 `error`이거나, TCP 연결 시간이 `NODE_RTT_HIGH_MS`(기본 50ms) 이상입니다.
 - **`refused`는 세지 않음**: 노드에는 닿았지만 상대 Agent가 없다는 뜻이므로, 위반으로도 정상으로도 세지 않고 건너뜁니다.
@@ -197,7 +197,7 @@ Pod·프로세스 중지 실험(E2)과 서비스 간 연결 차단 실험(E4)에
 
 ### 4.5 노드 연락 두절
 
-노드 장애 실험(E5)에 대응합니다. 규칙 이름은 `node_unreachable`입니다.
+노드 장애 실험에 대응합니다. 규칙 이름은 `node_unreachable`입니다.
 
 - **발생**: 노드의 마지막 Heartbeat 수신 시각(`received_at`)이 `now − STALE_AFTER`보다 이전입니다.
 - **원인 분류**: 다른 노드의 Agent가 이 노드로 측정한 최근 TCP 결과로 나눕니다.
@@ -391,7 +391,7 @@ State:
 - **Service**: ClusterIP Service로 gRPC 포트를 엽니다. Dashboard가 클러스터 안에서 접속하므로 밖으로는 열지 않습니다.
 - **상태 확인**: Kubernetes의 gRPC probe로 health 서비스를 확인합니다(liveness·readiness).
 - **권한**: Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 마운트하지 않습니다. root가 아닌 사용자로 실행하고, capability를 모두 제거하고, 파일 시스템은 읽기 전용으로 둡니다.
-- **배치 노드**: 제한하지 않습니다. 노드 장애 실험(E5)은 Collector와 Detection Engine이 없는 노드에서 하고, 실험 기록에 두 구성 요소의 위치를 남깁니다.
+- **배치 노드**: 노드 장애 실험 대상 노드(라벨 `failure-detector/node-fault-target`)에는 두지 않고, 그 밖에는 제한하지 않습니다. 그 노드에 있으면 실험 중 판정이 멈추고 메모리의 장애 기록도 사라지기 때문입니다. 방법은 [Metrics Collector 문서](metrics-collector.md#노드-장애-실험-대상-노드)와 같습니다. 실험 기록에는 이 구성 요소의 위치를 남깁니다.
 - **설정**: ConfigMap으로 위 환경 변수를 넣습니다.
 
 ## 8. 구현 순서와 테스트

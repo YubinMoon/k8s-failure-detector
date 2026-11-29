@@ -11,3 +11,9 @@
 [Detection Engine](components/detection-engine.md) : 장애 판정 엔진의 판정 방식, 탐지 규칙, 상태 전이와 장애 기록, Dashboard에 주는 데이터, 설정·배포 구성, 구현 순서
 
 [Dashboard](components/dashboard.md) : 화면 서버의 요청 처리, 메트릭 계산, 화면 구성, 최신성과 실패 표시, 설정·배포 구성, 구현 순서
+
+## 테스트
+
+[kind 테스트 계획](tests/kind-test.md) : 로컬 kind 클러스터 구성, 이미지 빌드와 배포, 구성 요소별 확인, 정상 상태 측정, 관측 쪽 장애 테스트, 장애 실험 예행 연습
+
+[학교 클라우드 테스트 계획](tests/cloudstack-test.md) : DKU Cloud(Apache CloudStack) CKS 클러스터 생성, 이미지 배포, kind와 달라지는 설정, 장애 실험, 기록과 정리

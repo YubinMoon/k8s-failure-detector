@@ -164,7 +164,7 @@ kubelet은 Pod와 컨테이너마다 cgroup 디렉터리를 만듭니다. system
 
 그래서 Agent는 고정 경로를 쓰지 않고, cgroup 트리를 깊이 6까지 **탐색**해 이름에 Pod UID가 들어 있는 디렉터리를 찾습니다. cgroup 드라이버별 이름 규칙(systemd의 `kubepods-burstable-pod<UID>.slice`, cgroupfs의 `pod<UID>`)은 `internal/cgroup`에 모았습니다. 컨테이너 디렉터리는 Pod 디렉터리 바로 아래에서 이름에 컨테이너 ID가 들어 있는 디렉터리입니다. 찾지 못하면 `cgroup_not_found`로 보고합니다.
 
-**cgroup을 직접 읽는 이유**: kubelet의 통계 API나 컨테이너 런타임 API를 쓰면 구현이 쉽지만, 이미 다른 도구가 집계한 값을 가져오는 셈이라 "수집 기능 직접 구현"의 의미가 약해집니다. cgroup은 커널이 기록하는 원천 값이라 CPU 부하 실험(E1)의 결과도 직접 확인할 수 있습니다.
+**cgroup을 직접 읽는 이유**: kubelet의 통계 API나 컨테이너 런타임 API를 쓰면 구현이 쉽지만, 다른 도구가 집계한 값을 가져오는 셈이라 값이 어떻게 만들어지는지 이 시스템에서 확인할 수 없습니다. cgroup은 커널이 기록하는 원천 값이라 CPU 부하 실험의 결과도 직접 확인할 수 있습니다.
 
 ### 4.4 Pod 네트워크
 
