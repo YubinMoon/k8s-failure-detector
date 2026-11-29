@@ -430,6 +430,12 @@ func (e *Engine) checkNodeUnreachable(s samples, down map[string]bool, now time.
 			continue
 		}
 
+		// 관측이 돌아온 직후에는 Agent가 아직 다시 연결하는 중일 수 있으므로 새로 열지 않는다.
+		// 이미 열린 장애는 아래에서 그대로 이어 간다.
+		if e.book.find(RuleNodeUnreachable, target) == nil && now.Sub(e.resumedAt) <= e.cfg.StaleAfter {
+			continue
+		}
+
 		// 다른 노드의 Agent가 이 노드로 측정한 최근 TCP 결과로 원인을 나눈다.
 		measured, reached := 0, 0
 		for _, from := range sortedKeys(e.nodes) {

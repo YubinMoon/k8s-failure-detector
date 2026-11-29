@@ -211,6 +211,7 @@ Pod·프로세스 중지 실험과 서비스 간 연결 차단 실험에 대응�
 - **분류 유지**: UNREACHABLE로 연 장애는 노드가 네트워크에 다시 붙어 TCP 측정이 Heartbeat보다 먼저 회복돼도 닫힐 때까지 UNREACHABLE(critical)로 둡니다(5절 "장애의 상태 전이"). 노드 상태도 열린 장애를 따르므로 그동안 UNREACHABLE이고, 근거에는 최신 측정을 적습니다.
 - **복구**: 마지막 Heartbeat 수신 시각이 다시 `STALE_AFTER` 안에 들어오면 닫습니다. Agent의 `started_at`이 바뀌었으면 Agent가 다시 시작했다는 사실을 복구 근거에 적습니다.
 - **전체 두절**: 알려진 모든 노드의 Heartbeat가 한꺼번에 끊기면 노드 장애가 아니라 Collector나 Detection Engine 쪽 관측 문제로 봅니다. 노드 장애를 열지 않고 결과의 관측 상태에 "모든 Agent의 Heartbeat 수신 중단"을 표시하며, 열린 장애도 그대로 둡니다.
+- **관측이 돌아온 직후**: Collector 조회 실패나 전체 두절이 끝난 판정부터 `STALE_AFTER` 동안은 연락 두절 장애를 새로 열지 않습니다. 관측이 끊긴 동안에는 Collector가 Heartbeat를 받지 못했고, 돌아온 뒤 Agent가 다시 연결하기까지 노드마다 몇 초씩 차이가 나서, 늦게 붙는 노드를 연락 두절로 잘못 볼 수 있기 때문입니다. 그동안 Heartbeat가 끊긴 노드의 Pod는 관측 불가로 두고, 이미 열린 장애는 그대로 이어 갑니다. 이 시간이 지나도 Heartbeat가 오지 않으면 그때 엽니다.
 - **노드 목록**: Detection Engine이 시작한 뒤 Heartbeat나 보고를 한 번이라도 받은 노드입니다.
 
 ## 5. 상태와 장애 기록
@@ -408,7 +409,7 @@ State:
 5. **리소스 규칙** (`rule.go`): 노드 CPU·메모리, 서비스 CPU, Pod가 바뀌어도 서비스 장애가 유지되고 복구됨
 6. **가용성·지연 규칙과 서비스 상태** (`rule.go`, `status.go`): 결과별 원인 분류(거부는 서비스 중단, timeout과 ready=true는 통신 실패), 일부·전체 인스턴스 실패의 심각도, Pod 재생성, 인스턴스 없음, `not_applicable` 처리, 지연 규칙
 7. **노드 규칙과 노드 상태** (`rule.go`, `status.go`): Heartbeat 두절의 UNREACHABLE·SUSPECTED 분류, TCP가 먼저 회복돼도 닫힐 때까지 UNREACHABLE 유지, 전체 두절 시 장애를 열지 않음, 영향 서비스의 SUSPECTED, Agent 재시작 기록, 노드 사이 경로의 노드·경로 묶기, 경로별 위반 시작이 어긋날 때 노드 장애 하나로 묶기
-8. **판정 주기** (`engine.go`): 조회 실패 시 상태 유지와 관측 실패 표시
+8. **판정 주기** (`engine.go`): 조회 실패 시 상태 유지와 관측 실패 표시, 조회 실패나 전체 두절이 끝난 직후 `STALE_AFTER` 동안 연락 두절을 새로 열지 않음
 9. **진입점과 gRPC** (`cmd/detector`): `detector.proto` 작성과 코드 생성, 메모리 안 gRPC 연결(`bufconn`)의 가짜 Collector로 판정 루프 실행, `GetState` 응답 변환(값 없는 항목 비움, 기준값 포함), health 상태 변화, 종료 신호 처리
 
 ## 9. 알려진 한계

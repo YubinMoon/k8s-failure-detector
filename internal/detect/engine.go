@@ -26,6 +26,12 @@ type Engine struct {
 	services    map[string]*serviceMemory // 알려진 서비스: 보고에 한 번이라도 나온 서비스
 	lastSuccess time.Time                 // 마지막으로 판정을 마친 시각
 
+	// resumedAt은 관측이 끊겼다가(Collector 조회 실패, 모든 Heartbeat 끊김) 돌아온 시각이다.
+	// 끊긴 동안에는 Collector가 Heartbeat를 받지 못했고, 돌아온 뒤 Agent가 다시 연결하기까지 노드마다 몇 초씩 차이가 난다.
+	// 그래서 이 시각부터 STALE_AFTER 동안은 연락 두절 장애를 새로 열지 않는다(checkNodeUnreachable).
+	resumedAt time.Time
+	lost      bool // 직전 판정이 관측 실패였음
+
 	// 마지막 판정 결과. 판정 루프가 통째로 바꾸고 GetState가 읽는다.
 	// 한 번 만든 결과는 고치지 않으므로 잠금은 바꾸고 읽는 순간에만 잡는다.
 	mu    sync.Mutex
@@ -93,6 +99,7 @@ func (e *Engine) Step() {
 	if err != nil {
 		// 관측 실패: 상태와 장애를 바꾸지 않고 관측 상태만 실패로 바꾼다.
 		slog.Warn("collector query failed", "err", err)
+		e.lost = true
 		e.setState(e.unobserved("Collector 조회 실패: "+err.Error(), now))
 		return
 	}
@@ -121,9 +128,15 @@ func (e *Engine) evaluate(resp *detpb.QueryResponse, now time.Time) State {
 	if len(down) > 0 && len(down) == len(e.nodes) {
 		// 전체 두절: 노드 장애가 아니라 Collector나 Detection Engine 쪽 관측 문제로 본다.
 		// 노드 장애를 열지 않고, 열린 장애와 상태도 그대로 둔다.
+		e.lost = true
 		st := e.unobserved("모든 Agent의 Heartbeat 수신 중단", now)
 		e.setState(st)
 		return st
+	}
+	if e.lost {
+		// 관측이 이번 판정에서 돌아왔다.
+		e.lost = false
+		e.resumedAt = now
 	}
 
 	e.checkNodeUnreachable(s, down, now)

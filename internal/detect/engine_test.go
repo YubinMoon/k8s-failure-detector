@@ -101,3 +101,59 @@ func TestStateThresholds(t *testing.T) {
 		t.Errorf("조회 실패 주기 기준값 = %+v, 기대 %+v", st.Thresholds, want)
 	}
 }
+
+// Collector 조회가 실패했다가 돌아온 직후에는, 아직 다시 연결하지 못해 Heartbeat가 오지 않은 노드에
+// 연락 두절을 열지 않는다. 관측이 돌아온 지 STALE_AFTER가 지나도 오지 않으면 그때 연다.
+func TestNoUnreachableRightAfterQueryResumes(t *testing.T) {
+	var f fixture
+	for sec := 0; sec <= 10; sec += 5 {
+		f.cycle(sec, threeNodes("")...)
+	}
+	client := &fakeCollector{resp: &f.resp}
+	clock := at(10)
+	e := NewEngine(testConfig(), client, func() time.Time { return clock })
+	e.Step()
+
+	// 15~45초: Collector 중단. Agent도 Heartbeat를 보내지 못한다.
+	client.err = status.Error(codes.Unavailable, "connection refused")
+	for sec := 15; sec <= 45; sec += 5 {
+		clock = at(sec)
+		e.Step()
+	}
+
+	// 50초에 Collector가 돌아왔다. node-a·node-b는 다시 연결했고 node-c는 아직이다.
+	client.err = nil
+	for sec := 50; sec <= 70; sec += 5 {
+		f.cycle(sec, threeNodes("node-c")...)
+		clock = at(sec)
+		e.Step()
+		if inc := findIncident(e.State(), RuleNodeUnreachable, "node:node-c"); inc != nil {
+			t.Fatalf("%d초: 관측이 돌아온 지 STALE_AFTER 안인데 열었다: %+v", sec, inc)
+		}
+	}
+	f.cycle(75, threeNodes("node-c")...)
+	clock = at(75)
+	e.Step()
+	if findIncident(e.State(), RuleNodeUnreachable, "node:node-c") == nil {
+		t.Error("관측이 돌아온 지 STALE_AFTER가 지나도 Heartbeat가 없는데 열지 않았다")
+	}
+}
+
+// 모든 Heartbeat가 끊겼다가(전체 두절) 일부 노드부터 돌아올 때도 같다.
+func TestNoUnreachableRightAfterAllHeartbeatsReturn(t *testing.T) {
+	e := NewEngine(testConfig(), nil, nil)
+	var f fixture
+	run(e, &f, 0, 10, threeNodes("")...)
+	if st := e.evaluate(&f.resp, at(40)); st.Observation.OK {
+		t.Fatal("전체 두절인데 관측 상태가 정상이다")
+	}
+
+	f.cycle(45, threeNodes("node-c")...)
+	if st := e.evaluate(&f.resp, at(45)); findIncident(st, RuleNodeUnreachable, "node:node-c") != nil {
+		t.Fatal("전체 두절이 끝난 직후인데 열었다")
+	}
+	f.cycle(70, threeNodes("node-c")...)
+	if st := e.evaluate(&f.resp, at(70)); findIncident(st, RuleNodeUnreachable, "node:node-c") == nil {
+		t.Error("전체 두절이 끝난 지 STALE_AFTER가 지나도 Heartbeat가 없는데 열지 않았다")
+	}
+}
