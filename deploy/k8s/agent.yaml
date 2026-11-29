@@ -1,0 +1,103 @@
+# Monitoring Agent (docs/components/monitoring-agent.md 7절)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: monitoring-agent
+  namespace: monitoring
+---
+# 자기 노드의 Pod 목록과 다른 노드의 Agent Pod 목록을 읽습니다.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: monitoring-agent
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: monitoring-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: monitoring-agent
+subjects:
+  - kind: ServiceAccount
+    name: monitoring-agent
+    namespace: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-agent-config
+  namespace: monitoring
+data:
+  COLLECTOR_ADDR: metrics-collector.monitoring.svc.cluster.local:9000
+  # Calico의 Pod 인터페이스(cali…)와 터널(tunl0, vxlan…)을 빼야 Pod 트래픽이 노드 값에 이중으로 들어가지 않습니다.
+  NODE_IFACE_EXCLUDE: lo,veth,cali,tunl,vxlan
+  GRPC_PORT: "9090"
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: monitoring-agent
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: monitoring-agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: monitoring-agent
+  template:
+    metadata:
+      labels:
+        # AGENT_SELECTOR 기본값(app.kubernetes.io/name=monitoring-agent)과 맞춥니다.
+        app.kubernetes.io/name: monitoring-agent
+    spec:
+      serviceAccountName: monitoring-agent
+      # 다른 컨테이너의 프로세스를 보고 /proc/<PID>/net/dev로 Pod 네트워크를 읽기 위해 필요합니다.
+      hostPID: true
+      # control-plane에도 Agent를 띄웁니다.
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: agent
+          image: failure-detector/agent:kind-dev
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: monitoring-agent-config}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports:
+            - {name: grpc, containerPort: 9090}
+          readinessProbe:
+            grpc: {port: 9090}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 9090}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          # root로 실행하되 privileged는 쓰지 않고 capability를 모두 뺍니다.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: proc, mountPath: /host/proc, readOnly: true}
+            - {name: cgroup, mountPath: /host/sys/fs/cgroup, readOnly: true}
+      volumes:
+        - name: proc
+          hostPath: {path: /proc}
+        - name: cgroup
+          hostPath: {path: /sys/fs/cgroup}

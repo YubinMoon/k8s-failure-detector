@@ -1,0 +1,93 @@
+# Metrics Collector (docs/components/metrics-collector.md 7절)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: metrics-collector-config
+  namespace: monitoring
+data:
+  GRPC_PORT: "9000"
+  DB_PATH: /data/collector.db
+  RETENTION: 24h
+---
+# 저장소 클래스를 적지 않아 클러스터의 기본 저장소 클래스를 씁니다.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: collector-data
+  namespace: monitoring
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics-collector
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: metrics-collector
+spec:
+  replicas: 1
+  # 두 Collector가 같은 DB 파일을 동시에 열지 않도록 기존 Pod를 먼저 종료합니다.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metrics-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: metrics-collector
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      affinity:
+        nodeAffinity:
+          # 노드 장애 실험 대상 노드(라벨 failure-detector/node-fault-target)에는 놓지 않습니다.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: failure-detector/node-fault-target, operator: DoesNotExist}
+      containers:
+        - name: collector
+          image: failure-detector/collector:kind-dev
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: metrics-collector-config}
+          ports:
+            - {name: grpc, containerPort: 9000}
+          readinessProbe:
+            grpc: {port: 9000}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 9000}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: collector-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: metrics-collector
+  namespace: monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: metrics-collector
+  ports:
+    - {name: grpc, port: 9000, targetPort: grpc}

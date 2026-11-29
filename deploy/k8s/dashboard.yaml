@@ -1,0 +1,75 @@
+# Dashboard (docs/components/dashboard.md 7절)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-config
+  namespace: monitoring
+data:
+  COLLECTOR_ADDR: metrics-collector.monitoring.svc.cluster.local:9000
+  DETECTOR_ADDR: detection-engine.monitoring.svc.cluster.local:9000
+  HTTP_PORT: "8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dashboard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dashboard
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      affinity:
+        nodeAffinity:
+          # 노드 장애 실험 대상 노드(라벨 failure-detector/node-fault-target)에는 놓지 않습니다.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: failure-detector/node-fault-target, operator: DoesNotExist}
+      containers:
+        - name: dashboard
+          image: failure-detector/dashboard:kind-dev
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: dashboard-config}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+# 브라우저는 kubectl port-forward로 접속합니다. 클러스터 밖으로 열지 않습니다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  namespace: monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: dashboard
+  ports:
+    - {name: http, port: 8080, targetPort: http}

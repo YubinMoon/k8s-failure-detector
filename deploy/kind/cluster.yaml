@@ -1,0 +1,14 @@
+# kind 테스트용 클러스터 (docs/tests/kind-test.md 5절)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: failure-detector
+networking:
+  disableDefaultCNI: true     # 기본 CNI(kindnet) 대신 Calico를 설치합니다
+  podSubnet: 10.244.0.0/16    # 흔한 LAN 대역(192.168.x.x)과 겹치지 않게 kind 기본 대역을 씁니다
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
