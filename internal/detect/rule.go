@@ -41,6 +41,7 @@ type judgment struct {
 	Start   time.Time // 발생일 때: 연속 위반이 시작된 샘플의 관측 시각
 	LastBad time.Time // 발생일 때: 마지막 위반 샘플의 관측 시각
 	Recent  []point   // 발생·복구일 때: 판정에 쓴 최근 N개 또는 M개
+	Last    mark      // 보류가 아니면: 값이 있는 마지막 샘플의 표시 (위반이 이어지는 중인지 볼 때 쓴다)
 }
 
 // judge는 관측 시각 순서의 점 목록에서 최근 N개·M개 연속 여부로 발생·복구·유지를 정한다.
@@ -66,18 +67,18 @@ func judge(points []point, now time.Time, n, m int, staleAfter time.Duration) ju
 	for i := last; i >= 0 && valued[i].Mark == valued[last].Mark; i-- {
 		run++
 	}
+	j := judgment{Verdict: verdictKeep, Last: valued[last].Mark}
 	switch {
 	case valued[last].Mark == bad && run >= n:
-		return judgment{
-			Verdict: verdictFire,
-			Start:   valued[last-run+1].At,
-			LastBad: valued[last].At,
-			Recent:  valued[len(valued)-n:],
-		}
+		j.Verdict = verdictFire
+		j.Start = valued[last-run+1].At
+		j.LastBad = valued[last].At
+		j.Recent = valued[len(valued)-n:]
 	case valued[last].Mark == good && run >= m:
-		return judgment{Verdict: verdictRecover, Recent: valued[len(valued)-m:]}
+		j.Verdict = verdictRecover
+		j.Recent = valued[len(valued)-m:]
 	}
-	return judgment{Verdict: verdictKeep}
+	return j
 }
 
 // overPoint는 값이 기준 이상이면 위반, 미만이면 정상, 값이 없으면 건너뛰는 점을 만든다.
@@ -509,7 +510,7 @@ type judgedPath struct {
 // checkNodeNetwork는 경로마다 판정한 뒤, 원인 하나에 장애가 여러 개 생기지 않도록 다음 순서로 묶는다.
 //  1. 연락 두절 노드와 오가는 경로는 따로 열지 않는다.
 //  2. 노드 X로 들어오는 경로가 측정한 출발 노드 모두(2개 이상)에서 발생이면 노드 X에 장애 하나를 연다.
-//  3. 앞에서 묶이지 않은 위반 경로는 경로마다 연다.
+//  3. 앞에서 묶이지 않은 위반 경로는 경로마다 연다. 단, 양 끝 노드 중 하나가 노드 문제로 번지는 중이면 이번에는 열지 않는다.
 func (e *Engine) checkNodeNetwork(s samples, down map[string]bool, now time.Time) {
 	limit := e.cfg.NodeRTTHighMs
 	var paths []judgedPath
@@ -532,13 +533,17 @@ func (e *Engine) checkNodeNetwork(s samples, down map[string]bool, now time.Time
 		paths = append(paths, judgedPath{from: from, to: to, j: j})
 	}
 
+	// forming은 노드 문제로 번지는 중인 노드다. 들어오는 경로(2개 이상)의 마지막 샘플이 모두 위반이지만
+	// 아직 모두 N회에 이르지는 않았다. 경로마다 측정 시각이 달라 위반 횟수가 한 주기씩 어긋날 수 있으므로,
+	// 먼저 N회에 이른 경로의 장애를 따로 열지 않고 노드 장애로 묶일 때까지 기다린다. 기다림은 최대 N-1주기다.
+	forming := map[string]bool{}
 	for _, x := range sortedKeys(e.nodes) {
 		if down[x] {
 			continue
 		}
 		target := "node:" + x
 		var incoming, touching []judgedPath // 판정 보류(stale) 경로는 뺀다
-		fired := 0
+		fired, lastBad := 0, 0
 		for _, p := range paths {
 			if p.j.Verdict == verdictStale || (p.to != x && p.from != x) {
 				continue
@@ -549,7 +554,13 @@ func (e *Engine) checkNodeNetwork(s samples, down map[string]bool, now time.Time
 				if p.j.Verdict == verdictFire {
 					fired++
 				}
+				if p.j.Last == bad {
+					lastBad++
+				}
 			}
+		}
+		if len(incoming) >= 2 && lastBad == len(incoming) && fired < len(incoming) {
+			forming[x] = true
 		}
 
 		if len(incoming) >= 2 && fired == len(incoming) {
@@ -600,6 +611,10 @@ func (e *Engine) checkNodeNetwork(s samples, down map[string]bool, now time.Time
 		case verdictFire:
 			// 양 끝 노드 중 하나에 노드 네트워크 장애가 열려 있으면 그 장애에 묶인다.
 			if e.book.find(RuleNodeNetwork, "node:"+p.from) != nil || e.book.find(RuleNodeNetwork, "node:"+p.to) != nil {
+				continue
+			}
+			// 양 끝 노드 중 하나가 노드 문제로 번지는 중이면 다음 판정을 기다린다.
+			if forming[p.from] || forming[p.to] {
 				continue
 			}
 			ev.Required = e.cfg.FireCount

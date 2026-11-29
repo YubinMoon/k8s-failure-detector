@@ -253,3 +253,50 @@ func TestPathDegraded(t *testing.T) {
 		t.Errorf("경로가 정상인데 닫히지 않았다: %+v", inc)
 	}
 }
+
+// node-c로 들어오는 두 경로의 위반이 한 주기 어긋나 시작해도, 먼저 3회에 이른 경로의 장애를 따로 열지 않고
+// 두 경로가 모두 3회에 이를 때 node-c 장애 하나로 묶는다.
+func TestNodeNetworkStaggeredPaths(t *testing.T) {
+	e := NewEngine(testConfig(), nil, nil)
+	var f fixture
+	slowFrom := map[string]int{"node-a": 0, "node-b": 5} // node-b → node-c는 한 주기 늦게 느려진다
+	var st State
+	for sec := 0; sec <= 15; sec += 5 {
+		slow := func(from, to string) (pb.ProbeResult, *float64) {
+			if to == "node-c" && sec >= slowFrom[from] {
+				return okResult, f64(80)
+			}
+			return okResult, f64(1)
+		}
+		st = step(e, &f, sec, threeNodes(""), slow)
+		// 10초: node-a → node-c는 3회, node-b → node-c는 2회 위반이다.
+		if sec == 10 && len(st.Incidents) != 0 {
+			t.Fatalf("노드 문제로 번지는 중인데 경로 장애를 먼저 열었다: %+v", st.Incidents)
+		}
+	}
+	if inc := findIncident(st, RuleNodeNetwork, "node:node-c"); inc == nil || inc.State != Firing {
+		t.Fatalf("node-c 네트워크 장애 = %+v", inc)
+	}
+	if n := len(st.Incidents); n != 1 {
+		t.Errorf("장애 %d개, 기대 1개: %+v", n, st.Incidents)
+	}
+}
+
+// 다른 경로가 정상이면 기다리지 않고 바로 경로 장애를 연다.
+func TestPathDegradedNotHeldWhenOthersOK(t *testing.T) {
+	e := NewEngine(testConfig(), nil, nil)
+	var f fixture
+	slowAC := func(from, to string) (pb.ProbeResult, *float64) {
+		if from == "node-a" && to == "node-c" {
+			return okResult, f64(80)
+		}
+		return okResult, f64(1)
+	}
+	var st State
+	for sec := 0; sec <= 10; sec += 5 {
+		st = step(e, &f, sec, threeNodes(""), slowAC)
+	}
+	if inc := findIncident(st, RuleNodeNetwork, "path:node-a->node-c"); inc == nil {
+		t.Errorf("경로 장애가 열리지 않았다: %+v", st.Incidents)
+	}
+}

@@ -73,3 +73,13 @@ func TestJudgeFireDetails(t *testing.T) {
 		t.Errorf("복구 판정은 최근 M개를 돌려준다: %+v", rec)
 	}
 }
+
+// 유지 판정에서도 값이 있는 마지막 샘플이 위반인지 정상인지 알려 준다(노드 문제로 번지는 중인지 볼 때 쓴다).
+func TestJudgeLastMark(t *testing.T) {
+	if got := judge(marks(good, bad, bad), at(15), 3, 3, 20*time.Second); got.Verdict != verdictKeep || got.Last != bad {
+		t.Errorf("위반이 이어지는 중 = %+v, 기대 유지·마지막 위반", got)
+	}
+	if got := judge(marks(bad, bad, good), at(15), 3, 3, 20*time.Second); got.Verdict != verdictKeep || got.Last != good {
+		t.Errorf("정상으로 돌아오는 중 = %+v, 기대 유지·마지막 정상", got)
+	}
+}
