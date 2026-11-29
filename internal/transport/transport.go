@@ -23,7 +23,9 @@ const (
 	// maxBatch는 Report 호출 한 번에 담는 보고 수의 상한이다.
 	maxBatch = 20
 	// reconnectMaxDelay는 Collector 연결이 끊긴 뒤 다시 연결을 시도하는 간격의 상한이다.
-	reconnectMaxDelay = 30 * time.Second
+	// 보내는 주기(5초)와 맞춘다. 길게 두면 Collector가 오래 멈췄다 돌아온 뒤 다시 붙기까지
+	// 수십 초가 걸려, 노드마다 Heartbeat가 돌아오는 시각이 크게 벌어진다.
+	reconnectMaxDelay = 5 * time.Second
 )
 
 type Identity struct {

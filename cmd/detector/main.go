@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -21,6 +22,11 @@ import (
 	"github.com/YubinMoon/k8s-failure-detector/internal/detect"
 	detpb "github.com/YubinMoon/k8s-failure-detector/proto/detection"
 )
+
+// reconnectMaxDelay는 Collector 연결이 끊긴 뒤 다시 연결을 시도하는 간격의 상한이다.
+// 판정 주기(기본 5초)와 맞춘다. gRPC 기본값(120초)이면 Collector가 오래 멈췄다 돌아온 뒤
+// 다시 붙기까지 수십 초가 걸려 그동안 판정을 못 한다.
+const reconnectMaxDelay = 5 * time.Second
 
 // 종료 시 gRPC 서버가 처리 중인 호출을 마치기를 기다리는 최대 시간
 const stopTimeout = 5 * time.Second
@@ -43,7 +49,14 @@ func run() int {
 	defer stop()
 
 	// 연결은 첫 호출 때 맺어지므로 Collector가 아직 없어도 시작할 수 있다.
-	conn, err := grpc.NewClient(cfg.CollectorAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// 끊긴 연결은 1초 간격부터 시작해 최대 reconnectMaxDelay 간격으로 다시 시도한다.
+	conn, err := grpc.NewClient(cfg.CollectorAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: reconnectMaxDelay},
+			MinConnectTimeout: reconnectMaxDelay,
+		}),
+	)
 	if err != nil {
 		slog.Error("collector dial failed", "err", err)
 		return 1

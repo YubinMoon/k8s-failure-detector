@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/YubinMoon/k8s-failure-detector/internal/config"
@@ -26,6 +27,9 @@ const (
 	stopTimeout = 5 * time.Second
 	// 요청 헤더를 다 받기까지의 제한 시간. 헤더를 아주 느리게 보내 연결을 붙잡는 클라이언트를 끊는다.
 	readHeaderTimeout = 5 * time.Second
+	// 끊긴 gRPC 연결을 다시 시도하는 간격의 상한. gRPC 기본값(120초)이면 Collector나 Detection Engine이
+	// 오래 멈췄다 돌아온 뒤 화면이 다시 값을 받기까지 수십 초가 걸린다.
+	reconnectMaxDelay = 5 * time.Second
 )
 
 func main() { os.Exit(run()) }
@@ -45,13 +49,19 @@ func run() int {
 	defer stop()
 
 	// 연결은 첫 호출 때 맺어지므로 Collector·Detection Engine이 아직 없어도 시작할 수 있다.
-	colConn, err := grpc.NewClient(cfg.CollectorAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// 끊긴 연결은 1초 간격부터 시작해 최대 reconnectMaxDelay 간격으로 다시 시도한다.
+	insecureCreds := grpc.WithTransportCredentials(insecure.NewCredentials())
+	reconnect := grpc.WithConnectParams(grpc.ConnectParams{
+		Backoff:           backoff.Config{BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: reconnectMaxDelay},
+		MinConnectTimeout: reconnectMaxDelay,
+	})
+	colConn, err := grpc.NewClient(cfg.CollectorAddr, insecureCreds, reconnect)
 	if err != nil {
 		slog.Error("collector dial failed", "err", err)
 		return 1
 	}
 	defer closeConn("collector", colConn)
-	detConn, err := grpc.NewClient(cfg.DetectorAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	detConn, err := grpc.NewClient(cfg.DetectorAddr, insecureCreds, reconnect)
 	if err != nil {
 		slog.Error("detector dial failed", "err", err)
 		return 1
