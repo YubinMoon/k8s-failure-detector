@@ -99,10 +99,14 @@ func (b *book) find(rule, target string) *Incident {
 // fire는 발생 판정을 반영한다.
 //   - 열린 장애가 없으면 새 번호로 연다.
 //   - 이미 열려 있으면 새 장애를 만들지 않고(중복 억제) 최신 근거와 마지막 위반 시각만 바꾼다.
-//     심각도나 제목(원인 분류)이 바뀌었으면 변경 기록을 남긴다.
+//     심각도나 제목(원인 분류)이 바뀌었으면 변경 기록을 남긴다. 단, 심각도를 낮추는 변경은 하지 않는다.
 func (b *book) fire(f Finding, now time.Time) {
 	if inc := b.open[bookKey(f.Rule, f.Target)]; inc != nil {
-		if inc.Severity != f.Severity || inc.Title != f.Title {
+		// 심각도는 높아질 때만 바꾼다. 복구 직전에 일부 근거가 먼저 회복되면(예: 노드가 네트워크에 다시 붙었지만
+		// Heartbeat는 아직 오지 않음) 낮은 분류가 나오는데, 이때 장애 기록이 낮은 심각도로 남지 않도록
+		// 제목과 심각도는 그대로 두고 근거만 최신으로 바꾼다.
+		downgrade := inc.Severity == Critical && f.Severity == Warning
+		if !downgrade && (inc.Severity != f.Severity || inc.Title != f.Title) {
 			note := inc.Severity + " → " + f.Severity
 			if inc.Title != f.Title {
 				note = inc.Title + " → " + f.Title

@@ -300,3 +300,39 @@ func TestPathDegradedNotHeldWhenOthersOK(t *testing.T) {
 		t.Errorf("경로 장애가 열리지 않았다: %+v", st.Incidents)
 	}
 }
+
+// 노드가 네트워크에 다시 붙어 TCP 측정이 먼저 회복돼도, Heartbeat가 돌아와 닫힐 때까지 UNREACHABLE을 낮추지 않는다.
+func TestNodeUnreachableKeepsSeverityUntilRecovery(t *testing.T) {
+	e := NewEngine(testConfig(), nil, nil)
+	var f fixture
+	for sec := 0; sec <= 10; sec += 5 {
+		step(e, &f, sec, threeNodes(""), allOK)
+	}
+	toC := func(from, to string) (pb.ProbeResult, *float64) {
+		if to == "node-c" {
+			return timeoutResult, nil
+		}
+		return okResult, f64(1)
+	}
+	for sec := 15; sec <= 35; sec += 5 {
+		step(e, &f, sec, threeNodes("node-c"), toC)
+	}
+
+	// 다른 노드에서 다시 닿지만 Heartbeat는 아직 오지 않았다.
+	st := step(e, &f, 40, threeNodes("node-c"), allOK)
+	inc := findIncident(st, RuleNodeUnreachable, "node:node-c")
+	if inc == nil || inc.State != Firing || inc.Severity != Critical || !strings.Contains(inc.Title, "UNREACHABLE") {
+		t.Fatalf("복구 전에 심각도를 낮췄다: %+v", inc)
+	}
+	if !strings.Contains(inc.Evidence.Note, "다른 노드에서 닿음") {
+		t.Errorf("근거는 최신 측정이어야 한다: %q", inc.Evidence.Note)
+	}
+	if n := findNode(st, "node-c"); n.Status != StatusUnreachable {
+		t.Errorf("노드 상태 = %s, 기대 UNREACHABLE (열린 장애의 심각도)", n.Status)
+	}
+
+	st = step(e, &f, 45, threeNodes(""), allOK)
+	if inc = findIncident(st, RuleNodeUnreachable, "node:node-c"); inc.State != Resolved || inc.Severity != Critical {
+		t.Errorf("닫힌 장애는 critical로 남아야 한다: %+v", inc)
+	}
+}
