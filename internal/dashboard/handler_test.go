@@ -42,7 +42,7 @@ func contains(t *testing.T, body string, want ...string) {
 func TestPageRequest(t *testing.T) {
 	limit := f64(200)
 	var r rows
-	// 이어진 두 구간에 점이 있어야 선(polyline)이 된다. 점 하나는 원으로 그린다.
+	// 이어진 두 구간에 점이 있어야 선(polyline)이 된다.
 	r.pod("node-b", 45, "cart-2", "cart", ok, f64(6), ctrIn{cpu: f64(100), limit: limit, memMiB: u64(50)})
 	r.pod("node-b", 55, "cart-2", "cart", ok, f64(8), ctrIn{cpu: f64(180), limit: limit, memMiB: u64(50)})
 	col := &fakeCollector{resp: &r.resp}
@@ -54,12 +54,22 @@ func TestPageRequest(t *testing.T) {
 	}
 	contains(t, body,
 		`<meta http-equiv="refresh" content="5">`,
-		`href="/?range=1m" class="active"`, "자동 갱신 끄기",
-		"cart", "WARN", "CPU 90%", "지연 8.0ms", "노드 2", "node-b", "UNREACHABLE", "<polyline")
+		`href="/?range=1m" class="active"`, "자동 갱신 끄기", "주의",
+		"cart", "WARN", "8.0 ms", "90%", "node-b", "UNREACHABLE", "HB 30초",
+		"응답 지연", "메모리", "<polyline", `data-svc="shop/cart"`, `data-tip="cart · WARN`)
 	// 1분 범위는 한 번에 조회한다.
 	if len(col.reqs) != 1 || !col.reqs[0].GetFrom().AsTime().Equal(at(0)) || !col.reqs[0].GetTo().AsTime().Equal(at(60)) {
 		t.Errorf("Collector 조회 = %v", col.reqs)
 	}
+}
+
+// focus 값으로 범례에서 고른 서비스를 고정한다. 판정 결과에 없는 서비스면 고정하지 않는다.
+func TestPageRequestFocus(t *testing.T) {
+	s := testServer(&fakeCollector{}, &fakeDetector{state: testState()})
+	_, body, _ := get(t, s, http.MethodGet, "/?range=1m&focus=shop%2Fcart")
+	contains(t, body, `data-pin="shop/cart"`, `href="/?focus=shop%2Fcart&amp;range=5m"`)
+	_, body, _ = get(t, s, http.MethodGet, "/?focus=shop%2Fnone")
+	contains(t, body, `data-pin=""`)
 }
 
 func TestPageRequestOptions(t *testing.T) {
@@ -96,12 +106,12 @@ func TestPageRequestFailures(t *testing.T) {
 	get(t, s, http.MethodGet, "/")
 	det.state, det.err = nil, errors.New("deadline exceeded")
 	_, body, _ = get(t, s, http.MethodGet, "/")
-	contains(t, body, "흐리게", `class="dim"`, "cart")
+	contains(t, body, "흐리게", "main dim", "cart")
 
 	// 메트릭 조회가 실패해도 상태는 보여 준다.
 	s = testServer(&fakeCollector{failAt: 1}, &fakeDetector{state: testState()})
 	_, body, _ = get(t, s, http.MethodGet, "/")
-	contains(t, body, "메트릭을 가져오지 못함", "WARN", "데이터 없음")
+	contains(t, body, "메트릭을 가져오지 못함", "WARN", "관측 불가", `class="gap"`)
 }
 
 // 이름과 근거에 든 HTML 특수문자는 글자로 바꿔 적는다(html/template).

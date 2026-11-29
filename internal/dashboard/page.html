@@ -1,128 +1,551 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .RefreshSec}}<meta http-equiv="refresh" content="{{.RefreshSec}}">{{end}}
-<title>Monitoring Overview</title>
+<title>Failure Detector</title>
 <style>
-  /* 상태 색: 카드, 요약, 장애 목록에서 같은 색을 쓴다. 기준선은 상태 색과 겹치지 않는 회색이다. */
-  :root { --up: #2e7d32; --warn: #f9a825; --down: #c62828; --suspected: #6a1b9a; --unknown: #757575; --line: #1565c0; --threshold: #9e9e9e; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #212121; background: #f5f5f5; height: 100vh; display: flex; flex-direction: column; }
-  header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; background: #fff; border-bottom: 1px solid #ddd; }
-  header h1 { font-size: 18px; margin: 0; }
-  header nav { margin-left: auto; display: flex; gap: 6px; }
-  header nav a { padding: 3px 10px; border: 1px solid #bbb; border-radius: 4px; color: #333; text-decoration: none; }
-  header nav a.active { background: #333; color: #fff; border-color: #333; }
-  .alert { padding: 6px 16px; background: #fdecea; color: #b71c1c; border-bottom: 1px solid #f5c6cb; }
-  .summary { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
-  main { flex: 1; display: grid; grid-template-columns: 2fr 1fr; gap: 12px; padding: 12px 16px; min-height: 0; }
-  main.dim .left, main.dim aside { opacity: 0.45; }
-  .left { overflow-y: auto; }
-  h2 { font-size: 14px; margin: 8px 0 6px; }
-  h3 { font-size: 13px; margin: 10px 0 4px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
-  .card { background: #fff; border-left: 5px solid var(--unknown); border-radius: 4px; padding: 6px 8px; }
-  .card.up { border-left-color: var(--up); } .card.warn { border-left-color: var(--warn); }
-  .card.down { border-left-color: var(--down); } .card.suspected { border-left-color: var(--suspected); }
-  .head { display: flex; justify-content: space-between; align-items: center; }
-  .reason { color: #555; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .badge { display: inline-block; padding: 0 6px; border-radius: 3px; color: #fff; background: var(--unknown); font-size: 12px; }
-  .badge.up { background: var(--up); } .badge.warn { background: var(--warn); color: #212121; }
-  .badge.down { background: var(--down); } .badge.suspected { background: var(--suspected); }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
-  figure { margin: 0; } figcaption, .axis { font-size: 11px; color: #757575; }
-  svg.chart { width: 100%; height: 40px; background: #fafafa; display: block; }
-  svg.chart polyline { fill: none; stroke: var(--line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-  svg.chart circle { fill: var(--line); }
-  svg.chart line { stroke: var(--threshold); stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
-  .nodata { height: 40px; background: #fafafa; color: #9e9e9e; display: flex; align-items: center; justify-content: center; font-size: 11px; }
-  aside { background: #fff; border-radius: 4px; padding: 6px 10px; overflow-y: auto; }
-  .incident { border-left: 4px solid var(--unknown); padding: 4px 8px; margin-bottom: 6px; background: #fafafa; }
-  .incident.warn { border-left-color: var(--warn); } .incident.down { border-left-color: var(--down); }
-  .incident .times, .incident .target { color: #555; font-size: 12px; }
-  details { font-size: 12px; } table.samples { border-collapse: collapse; font-size: 11px; }
-  table.samples td { padding: 0 6px 0 0; }
-  .none { color: #9e9e9e; }
+/* 한 화면 관제판: 위쪽 판정 줄, 왼쪽은 노드 칸 → 서비스 칸 → 추이 그래프, 오른쪽은 장애 타임라인과 카드. 자세한 값은 툴팁(data-tip)으로 */
+:root{
+  --bg:#edf0f3; --panel:#ffffff; --sunk:#f4f6f8; --line:#dde2e8; --line-2:#c3cbd4;
+  --ink:#16202a; --ink-2:#4b5865; --ink-3:#737f8c; --accent:#2b5bd0;
+  --k1:#c041ab; --k2:#2896f5; --k3:#8d4e88; --k4:#29b9c7; --k5:#7d1b9f; --k6:#fc65b6; --k7:#1c45c2; --k8:#9d81ce; --k9:#991451; --k10:#2d6ca8; --k11:#cb738f; --k12:#d277f9;
+  --up:#1e9a55; --warn:#d08600; --down:#d4383b; --susp:#7354d4; --unk:#8a94a0;
+  --up-bg:#e1f2e7; --warn-bg:#fbeed2; --down-bg:#fae0e0; --susp-bg:#ebe5fa; --unk-bg:#eaedf1;
+  --up-ink:#12663a; --warn-ink:#7a5000; --down-ink:#a22528; --susp-ink:#5435a6; --unk-ink:#4b5865;
+  --on-down:#ffffff; --on-warn:#1d1400; --tip-bg:#16202a; --tip-ink:#f4f6f8;
+  --f-ui:"Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --f-data:ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding","Noto Sans Mono CJK KR",monospace;
+  color-scheme:light;
+}
+/* 다크 모드: 운영체제 설정을 따른다. 상태 색과 선 색은 어두운 배경에서 다시 고른 값이다 */
+@media (prefers-color-scheme: dark){ :root{
+  --bg:#0d1116; --panel:#141a20; --sunk:#10151b; --line:#252d36; --line-2:#38434f;
+  --ink:#e4e9ef; --ink-2:#a3aebb; --ink-3:#7d8996; --accent:#7096ff;
+  --k1:#cb4cb6; --k2:#2795f4; --k3:#a2619c; --k4:#15afbd; --k5:#9c40bf; --k6:#f15cad; --k7:#3665e4; --k8:#9d81ce; --k9:#bb3a6d; --k10:#4180be; --k11:#b95f7d; --k12:#c96def;
+  --up:#35bd6c; --warn:#eea72b; --down:#f05a5d; --susp:#9c85f2; --unk:#7c8794;
+  --up-bg:rgba(53,189,108,.16); --warn-bg:rgba(238,167,43,.16); --down-bg:rgba(240,90,93,.18); --susp-bg:rgba(156,133,242,.18); --unk-bg:rgba(124,135,148,.16);
+  --up-ink:#73d99c; --warn-ink:#f4c46a; --down-ink:#ff9092; --susp-ink:#bdabff; --unk-ink:#a3aebb;
+  --tip-bg:#e4e9ef; --tip-ink:#10151b;
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 var(--f-ui);-webkit-font-smoothing:antialiased}
+h2,h3,p{margin:0}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.defs{position:absolute;width:0;height:0;overflow:hidden}
+#hatch rect{fill:var(--sunk)} #hatch line{stroke:var(--line-2);stroke-width:2}
+
+/* 상태 색: 모든 구성 요소가 같은 토큰을 쓴다. 색만으로 구분하지 않도록 아이콘 모양과 상태 글자를 함께 둔다 */
+.s-up{--x:var(--up);--x-bg:var(--up-bg);--x-ink:var(--up-ink)}
+.s-warn{--x:var(--warn);--x-bg:var(--warn-bg);--x-ink:var(--warn-ink)}
+.s-down{--x:var(--down);--x-bg:var(--down-bg);--x-ink:var(--down-ink)}
+.s-suspected{--x:var(--susp);--x-bg:var(--susp-bg);--x-ink:var(--susp-ink)}
+.s-unknown{--x:var(--unk);--x-bg:var(--unk-bg);--x-ink:var(--unk-ink)}
+.s-obs{--x:var(--ink-2);--x-bg:var(--sunk);--x-ink:var(--ink)}
+.ico{width:12px;height:12px;flex:none;display:block}
+.ico .f{fill:var(--x)} .ico .o{fill:none;stroke:var(--x);stroke-width:1.7}
+/* 서비스 선 색: 서비스 순서대로 1~12번 */
+.c1{--c:var(--k1)} .c2{--c:var(--k2)} .c3{--c:var(--k3)} .c4{--c:var(--k4)} .c5{--c:var(--k5)} .c6{--c:var(--k6)}
+.c7{--c:var(--k7)} .c8{--c:var(--k8)} .c9{--c:var(--k9)} .c10{--c:var(--k10)} .c11{--c:var(--k11)} .c12{--c:var(--k12)}
+
+.app{display:flex;flex-direction:column;gap:10px;height:100%;min-height:780px;padding:10px max(16px,env(safe-area-inset-right,0px)) 12px max(16px,env(safe-area-inset-left,0px))}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px}
+
+/* 판정 줄 */
+.top{display:flex;align-items:stretch;overflow:hidden}
+.top>.cell{padding:10px 16px;display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0}
+.top>.cell+.cell{border-left:1px solid var(--line)}
+.brand .wm{font:600 15px/1.1 var(--f-data);letter-spacing:-.01em}
+.brand .sub{font-size:12px;color:var(--ink-3)}
+.verdict{background:var(--x-bg);min-width:180px}
+.verdict .v-w{display:flex;align-items:center;gap:8px;font:700 24px/1 var(--f-ui);color:var(--x-ink)}
+.verdict .v-w .ico{width:16px;height:16px}
+.verdict .v-s{font-size:12px;color:var(--ink-2)}
+.verdict.s-obs{background:repeating-linear-gradient(135deg,var(--sunk) 0 7px,var(--panel) 7px 14px)}
+.tally{flex:1}
+.t-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;font:500 12px/1.5 var(--f-data);color:var(--ink-2)}
+.t-row .t-l{font:500 12px var(--f-ui);color:var(--ink-3);min-width:56px}
+.t-row span{display:inline-flex;align-items:center;gap:5px}
+.t-row b{color:var(--ink);font-weight:600}
+.t-row .z{opacity:.45}
+.fresh .f-t{font:600 13px var(--f-data)}
+.fresh .f-a{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--ink-2)}
+.pc{display:inline-flex;align-items:center;gap:5px;cursor:help}
+.pc i{width:7px;height:7px;border-radius:50%;background:var(--x);display:block}
+.top>.ctl{flex-direction:row;align-items:center;gap:12px}
+.seg{display:flex;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.seg a{padding:6px 10px;font:500 12px/1 var(--f-ui);color:var(--ink-2);text-decoration:none;background:var(--panel)}
+.seg a+a{border-left:1px solid var(--line)}
+.seg a.active{background:var(--accent);color:var(--panel)}
+.rl{font-size:12px;color:var(--ink-2);white-space:nowrap}
+
+.banner{display:flex;flex-direction:column;gap:2px;padding:9px 16px;border:1px solid var(--line-2);border-radius:6px;background:repeating-linear-gradient(135deg,var(--sunk) 0 8px,var(--panel) 8px 16px);font-size:12.5px;color:var(--ink-2)}
+.banner b{font-size:13.5px;color:var(--ink)}
+
+.main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.6fr) minmax(380px,1fr);gap:10px}
+.main.dim{opacity:.55;filter:saturate(.4)}
+.left{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
+.ph{display:flex;align-items:baseline;gap:10px;padding:10px 14px 0}
+.ph h2{font:600 13.5px/1.2 var(--f-ui)}
+.ph .meta{font-size:11.5px;color:var(--ink-3)}
+.nostate{display:block}
+.empty-state{padding:24px;display:flex;flex-direction:column;gap:6px;color:var(--ink-2)}
+.empty-state h2{font-size:15px;color:var(--ink)}
+
+/* 노드·서비스 칸: 아이콘, 이름, 값 한 줄, 상태 글자 */
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:8px 14px 14px}
+.ntiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 14px 14px}
+.tile{display:grid;grid-template-columns:12px minmax(0,1fr) auto;column-gap:8px;row-gap:3px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:5px;background:var(--panel);transition:opacity .15s}
+.tile .nm{grid-column:2 / span 2;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.tile .v{grid-column:2;font:12px/1.25 var(--f-data);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .st{grid-column:3;font:600 10.5px/1 var(--f-data);letter-spacing:.03em;color:var(--x-ink)}
+.tile.prob{background:color-mix(in srgb,var(--x-bg) 80%,var(--panel));border-color:color-mix(in srgb,var(--x) 40%,var(--line))}
+.tile.prob.hatch{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--x) 12%,transparent) 0 4px,transparent 4px 8px),color-mix(in srgb,var(--x-bg) 80%,var(--panel))}
+.tile .over{color:var(--warn-ink);font-weight:600}
+.tile .bad{color:var(--down-ink);font-weight:600}
+.tile .dim,.tile .sep{color:var(--ink-3)}
+.tile.hl{box-shadow:0 0 0 2px var(--accent)}
+.main.has-hl .tile:not(.hl){opacity:.38}
+.main.stale .tiles,.main.stale .ntiles,.main.stale .trend{filter:saturate(.35);opacity:.6}
+
+/* 추이 그래프: 그래프마다 서비스 전체를 선으로. SVG는 칸 크기에 맞게 늘리고 선 굵기는 그대로 둔다 */
+.trend{flex:1;min-height:300px;display:flex;flex-direction:column}
+.trend .ph .meta{cursor:help}
+.legend{display:flex;flex-wrap:wrap;gap:2px;padding:6px 10px 0}
+.lg{display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border-radius:3px;font:11.5px/1.2 var(--f-data);color:var(--ink-2);text-decoration:none;transition:opacity .12s}
+.lg:hover{background:var(--sunk);color:var(--ink)}
+.lg i{width:12px;height:3px;border-radius:2px;background:var(--c);display:block}
+.legend.focus .lg:not(.on){opacity:.4}
+.lg[aria-current]{background:var(--sunk);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line-2)}
+.charts{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 16px;padding:6px 14px 10px}
+.chart{display:flex;flex-direction:column;min-height:0;min-width:0}
+.ch-h{display:flex;align-items:baseline;gap:6px;font-size:12px}
+.ch-h b{font-weight:600}
+.ch-h span{font-size:11px;color:var(--ink-3)}
+.plot{flex:1;min-height:170px;display:grid;grid-template-columns:30px minmax(0,1fr);grid-template-rows:10px minmax(0,1fr) 18px}
+.fbar{grid-column:2;grid-row:1;width:100%;height:4px;display:block}
+.fbar .failt{fill:var(--down)}
+.yax{grid-column:1;grid-row:2;position:relative;font:10.5px/1 var(--f-data);color:var(--ink-3)}
+.yax span{position:absolute;right:5px;transform:translateY(-50%)}
+svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:visible}
+.xax{position:relative;font:10.5px/1 var(--f-data);color:var(--ink-3)}
+.xax span{position:absolute;top:5px;transform:translateX(-50%);white-space:nowrap}
+.plot .xax{grid-column:2;grid-row:3}
+.ch line,.ch polyline{vector-effect:non-scaling-stroke}
+.ch .g{stroke:var(--line);stroke-width:1}
+.ch .thr{stroke:var(--ink-3);stroke-width:1;stroke-dasharray:4 3}
+.ch .gap{fill:url(#hatch)}
+.ch .shade-warning{fill:var(--warn-bg);opacity:.7}
+.ch .shade-critical{fill:var(--down-bg);opacity:.7}
+.ch .ln{transition:opacity .12s}
+.ch .ln polyline{fill:none;stroke:var(--c);stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
+.ch.focus .ln{opacity:.12}
+.ch.focus .ln.on{opacity:1}
+.ch.focus .ln.on polyline{stroke-width:2.2}
+.ch .cur{stroke:var(--accent);stroke-width:1.2}
+
+/* 장애: 타임라인(발생~탐지는 옅게, 탐지 뒤는 진하게), 진행 중 카드, 최근 복구 목록 */
+.inc{display:flex;flex-direction:column;min-height:0;min-width:0}
+.tlwrap{padding:8px 14px 6px;border-bottom:1px solid var(--line)}
+.tl{position:relative;height:calc(max(var(--lanes),1) * 20px)}
+.tl .tg{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
+.tl .bar{position:absolute;top:calc(var(--lane) * 20px);left:calc(var(--l) * 1%);width:calc((var(--p) + var(--o)) * 1%);min-width:3px;height:16px;display:flex}
+.tl .b-pre{flex:var(--p) 1 0px;border-radius:2px 0 0 2px}
+.tl .b-on{flex:var(--o) 1 0px;min-width:2px;border-radius:2px;overflow:hidden}
+.tl .b-on span{display:block;padding-left:5px;font:500 10.5px/16px var(--f-ui);white-space:nowrap;overflow:hidden}
+.tl .warning .b-pre{background:var(--warn-bg);box-shadow:inset 0 0 0 1px var(--warn)}
+.tl .critical .b-pre{background:var(--down-bg);box-shadow:inset 0 0 0 1px var(--down)}
+.tl .warning .b-on{background:var(--warn);color:var(--on-warn)}
+.tl .critical .b-on{background:var(--down);color:var(--on-down)}
+.tl .bar.done{opacity:.5}
+.tl .bar.hl{outline:1.5px solid var(--accent);outline-offset:1px;opacity:1}
+.tl .cur{position:absolute;top:0;bottom:0;left:-9999px;width:1px;background:var(--accent)}
+.tl-empty{position:absolute;top:2px;left:4px;font:10.5px var(--f-data);color:var(--ink-3)}
+.tlax{height:18px}
+.tlax .now{left:auto;right:0;transform:none}
+.inc-body{flex:1;min-height:0;overflow:auto;padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px}
+.sec-h{font:600 12px/1.2 var(--f-ui);color:var(--ink-3)}
+.sec-h+.sec-h,.card+.sec-h,.empty+.sec-h{margin-top:6px}
+.empty{font-size:12.5px;color:var(--ink-3);padding:10px 12px;border:1px dashed var(--line-2);border-radius:5px}
+.card{border:1px solid color-mix(in srgb,var(--x) 45%,var(--line));border-radius:5px;overflow:hidden;background:var(--panel);flex:none}
+.card-h{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--x-bg)}
+.card-t{font:600 13.5px/1.3 var(--f-ui);flex:1;min-width:0;text-wrap:balance}
+.card-h .sev{font:600 10.5px/1 var(--f-data);letter-spacing:.03em;color:var(--x-ink);white-space:nowrap}
+.card-b{padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px}
+.ctime{font:12px/1.35 var(--f-data);color:var(--ink);cursor:help}
+.ctime .d{color:var(--ink-3)}
+.evl{display:flex;flex-wrap:wrap;align-items:center;gap:4px;cursor:help}
+.evk{font-size:11px;color:var(--ink-3);min-width:26px}
+.evn{font-size:12px;color:var(--ink-2)}
+.chip{font:500 11.5px/1 var(--f-data);padding:4px 6px;border-radius:3px;background:var(--sunk);border:1px solid var(--line);color:var(--ink-2)}
+.chip.over{background:var(--warn-bg);border-color:transparent;color:var(--warn-ink)}
+.chip.bad{background:var(--down-bg);border-color:transparent;color:var(--down-ink)}
+.chip.ok{background:var(--up-bg);border-color:transparent;color:var(--up-ink)}
+.crit{font-size:11.5px;color:var(--ink-3);margin-left:2px}
+.aff{display:flex;flex-wrap:wrap;gap:4px}
+.tag{font:500 11.5px/1 var(--f-data);padding:3px 6px;border-radius:3px;color:var(--ink-2);border:1px solid var(--line)}
+.tag.n{border-style:dashed}
+.chg{font-size:11.5px;color:var(--ink-3);cursor:help;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res{border-top:1px solid var(--line)}
+.res:last-child{border-bottom:1px solid var(--line)}
+.res summary{list-style:none;display:grid;grid-template-columns:12px 12px minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 2px;cursor:pointer;border-radius:3px}
+.res summary::-webkit-details-marker{display:none}
+.res summary:hover{background:var(--sunk)}
+.res .chev{width:12px;height:12px;transition:transform .15s}
+.res .chev path{fill:none;stroke:var(--ink-3);stroke-width:1.6}
+.res[open] .chev{transform:rotate(90deg)}
+.res .r-t{font-weight:500;min-width:0}
+.res .r-tm{font:11.5px var(--f-data);color:var(--ink-3);white-space:nowrap}
+.res .r-b{padding:2px 2px 12px 22px;display:flex;flex-direction:column;gap:7px}
+.tip{position:fixed;z-index:20;pointer-events:none;background:var(--tip-bg);color:var(--tip-ink);font:12px/1.45 var(--f-data);padding:7px 9px;border-radius:4px;max-width:320px;overflow-wrap:anywhere}
+.tip .h{font-weight:600}
+.tip .tr{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:8px;align-items:center}
+.tip .tr i{width:10px;height:3px;border-radius:2px;background:var(--c);display:block}
+.tip .tr span{opacity:.8}
+.tip .tr.on span{opacity:1;font-weight:600}
+
+/* 좁은 화면: 장애 패널을 아래로, 칸 열 수를 줄인다 */
+@media (max-width:1180px){
+  .app{height:auto;min-height:0}
+  .main{grid-template-columns:minmax(0,1fr)}
+  .trend{flex:none}
+  .plot{flex:none;height:220px}
+  .inc-body{overflow:visible}
+  .top{flex-wrap:wrap}
+  .top>.cell{flex:1 1 220px;border-top:1px solid var(--line)}
+}
+@media (max-width:760px){
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ntiles{grid-template-columns:minmax(0,1fr)}
+  .tiles .tile .v,.tiles .tile .st{grid-column:2 / span 2}
+  .charts{grid-template-columns:minmax(0,1fr)}
+  .plot{height:190px}
+  .top>.cell+.cell{border-left:0}
+  .res summary{grid-template-columns:12px 12px minmax(0,1fr)}
+  .res .r-tm{grid-column:3}
+}
+@media (prefers-reduced-motion: reduce){ *{transition:none!important} }
 </style>
 </head>
 <body>
-<header>
-  <h1>Monitoring Overview</h1>
-  <span>노드 {{.NodeCount}} · 서비스 {{.ServiceCount}} · 판정 {{if .HasState}}{{.StateTime}}{{else}}-{{end}}</span>
-  <nav>
-    {{range .Ranges}}<a href="{{.URL}}"{{if .Active}} class="active"{{end}}>{{.Label}}</a>{{end}}
-    <a href="{{.RefreshLink.URL}}">{{.RefreshLink.Label}}</a>
-  </nav>
+<svg class="defs" aria-hidden="true" focusable="false"><defs>
+  <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6"></rect><line x1="1" y1="0" x2="1" y2="6"></line></pattern>
+</defs></svg>
+<div class="app">
+<header class="top panel">
+  <div class="cell brand"><div class="wm">failure-detector</div><div class="sub">{{if .Scope}}{{.Scope}}{{else}}Dashboard{{end}}</div></div>
+  <div class="cell verdict s-{{.Verdict.Class}}"><div class="v-w">{{template "icon" .Verdict.Icon}}{{.Verdict.Label}}</div><div class="v-s">{{.Verdict.Sub}}</div></div>
+  {{- if .HasState}}
+  <div class="cell tally">
+    <div class="t-row"><span class="t-l">서비스 {{.ServiceCount}}</span>{{range .ServiceSummary}}<span class="s-{{.Class}}{{if not .N}} z{{end}}">{{template "icon" .Label}}{{.Label}} <b>{{.N}}</b></span>{{end}}</div>
+    <div class="t-row"><span class="t-l">노드 {{.NodeCount}}</span>{{range .NodeSummary}}<span class="s-{{.Class}}{{if not .N}} z{{end}}">{{template "icon" .Label}}{{.Label}} <b>{{.N}}</b></span>{{end}}</div>
+  </div>
+  {{- end}}
+  <div class="cell fresh">
+    <div class="f-t">{{if .HasState}}{{.StateClock}}{{else}}-{{end}}</div>
+    <div class="f-a">{{if .StateAge}}<span>{{.StateAge}}</span>{{end}}<span class="pc s-{{.Pipeline.Class}}" tabindex="0" data-tip="{{.Pipeline.Tip}}"><i></i>{{.Pipeline.Label}}</span></div>
+  </div>
+  <div class="cell ctl">
+    <nav class="seg" aria-label="그래프 시간 범위">{{range .Ranges}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+    <a class="rl" href="{{.RefreshLink.URL}}">{{.RefreshLink.Label}}</a>
+  </div>
 </header>
-{{range .Alerts}}<div class="alert">{{.}}</div>
-{{end}}
-{{if .HasState}}
-<main{{if .Dim}} class="dim"{{end}}>
-  <section class="left">
-    <div class="summary">
-      서비스 {{range .ServiceSummary}}<span class="badge {{.Class}}">{{.Label}} {{.N}}</span>{{end}}
-      &nbsp;|&nbsp; 노드 {{range .NodeSummary}}<span class="badge {{.Class}}">{{.Label}} {{.N}}</span>{{end}}
+{{- if .Alerts}}
+<div class="banner" role="alert"><b>확인 필요</b>{{range .Alerts}}<div>{{.}}</div>{{end}}</div>
+{{- end}}
+{{- if .HasState}}
+<main class="main{{if .Dim}} dim{{end}}{{if eq .Verdict.Class "obs"}} stale{{end}}" data-pin="{{.Focus}}" data-t0="{{.ChartStart}}" data-step="{{.BucketMs}}">
+  <div class="left">
+    <section class="panel" aria-labelledby="node-h">
+      <div class="ph"><h2 id="node-h">노드</h2></div>
+      <div class="ntiles">
+        {{- range .Nodes}}
+        <div class="tile s-{{.Class}}{{if .Problem}} prob{{end}}{{if or (eq .Status "UNREACHABLE") (eq .Status "SUSPECTED")}} hatch{{end}}" tabindex="0" data-target="{{.Target}}" data-aff="{{.Aff}}" data-tip="{{.Tip}}">{{template "icon" .Status}}<span class="nm">{{.Name}}</span><span class="v">{{template "values" .Values}}</span><span class="st">{{.Status}}</span></div>
+        {{- end}}
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="svc-h">
+      <div class="ph"><h2 id="svc-h">서비스</h2><span class="meta">응답 지연 · CPU(limit 대비)</span></div>
+      <div class="tiles">
+        {{- range .Services}}
+        <div class="tile s-{{.Class}}{{if .Problem}} prob{{end}}{{if eq .Status "SUSPECTED"}} hatch{{end}}" tabindex="0" data-svc="{{.ID}}" data-target="{{.Target}}" data-tip="{{.Tip}}">{{template "icon" .Status}}<span class="nm">{{.Name}}</span><span class="v">{{template "values" .Values}}</span><span class="st">{{.Status}}</span></div>
+        {{- end}}
+      </div>
+    </section>
+    <section class="panel trend" aria-labelledby="trend-h">
+      <div class="ph"><h2 id="trend-h">추이</h2><span class="meta" tabindex="0" data-tip="서비스마다 선 색이 정해져 있습니다&#10;선·이름·서비스 칸에 마우스를 올리면 그 서비스만 강조합니다&#10;이름을 누르면 그 서비스만 남깁니다 (다시 누르면 전체)&#10;옅은 배경: 장애 구간 · 빗금: 수집 없음&#10;위쪽 빨간 표시: 헬스체크 실패 · 점선: 기준값">서비스 {{len .Legend}}개 · 10초 구간</span></div>
+      <div class="legend{{if .Focus}} focus{{end}}" role="group" aria-label="서비스 선 색">
+        {{- range .Legend}}<a class="lg c{{.Color}}{{if .On}} on{{end}}" href="{{.URL}}" data-svc="{{.ID}}"{{if .On}} aria-current="true"{{end}}><i></i>{{.Name}}</a>{{end -}}
+      </div>
+      <div class="charts">
+        {{- range .Charts}}
+        <div class="chart">
+          <div class="ch-h"><b>{{.Title}}</b><span>{{.Note}}</span></div>
+          <div class="plot">
+            <svg class="fbar" viewBox="0 0 600 4" preserveAspectRatio="none" aria-hidden="true">{{range .Fails}}<rect class="failt" x="{{.X}}" y="0" width="{{.W}}" height="4"></rect>{{end}}</svg>
+            <div class="yax" aria-hidden="true">{{range .YTicks}}<span style="top:{{printf "%.2f" .Pos}}%">{{.Label}}</span>{{end}}</div>
+            <svg class="ch{{if $.Focus}} focus{{end}}" data-plot data-kind="{{.Kind}}" data-max="{{.Max}}" viewBox="0 0 600 200" preserveAspectRatio="none" role="img" aria-label="서비스별 {{.Title}} 추이">
+              {{- range .YTicks}}<line class="g" x1="0" x2="600" y1="{{printf "%.2f" .Pos}}%" y2="{{printf "%.2f" .Pos}}%"></line>{{end}}
+              {{- range .Gaps}}<rect class="gap" x="{{.X}}" y="0" width="{{.W}}" height="200"></rect>{{end}}
+              {{- range .Shades}}<rect class="shade-{{.Class}}" x="{{.X}}" y="0" width="{{.W}}" height="200"></rect>{{end}}
+              {{- if .HasLine}}<line class="thr" x1="0" x2="600" y1="{{.LineY}}" y2="{{.LineY}}"></line>{{end}}
+              <g class="lines">
+                {{- range .Lines}}<g class="ln c{{.Color}}{{if eq .ID $.Focus}} on{{end}}" data-svc="{{.ID}}" data-name="{{.Name}}" data-c="{{.Color}}" data-v="{{.Values}}" data-r="{{.Results}}">{{range .Points}}<polyline points="{{.}}"></polyline>{{end}}</g>{{end -}}
+              </g>
+              <line class="cur" x1="-9999" x2="-9999" y1="0" y2="200"></line>
+            </svg>
+            <div class="xax" aria-hidden="true">{{range $.TimeTicks}}<span style="left:{{printf "%.2f" .Pos}}%">{{.Label}}</span>{{end}}</div>
+          </div>
+        </div>
+        {{- end}}
+      </div>
+    </section>
+  </div>
+
+  <section class="panel inc" aria-labelledby="inc-h">
+    <div class="ph"><h2 id="inc-h">장애</h2><span class="meta">진행 중 {{len .Open}} · 복구 {{len .Closed}}</span></div>
+    <div class="tlwrap">
+      <div class="tl" data-plot style="--lanes:{{.Timeline.Lanes}}">
+        {{- range .TimeTicks}}<i class="tg" style="left:{{printf "%.2f" .Pos}}%"></i>{{end}}
+        {{- range .Timeline.Bars}}<div class="bar {{.Class}}{{if .Done}} done{{end}}" style="--l:{{printf "%.2f" .Left}};--p:{{printf "%.2f" .Pre}};--o:{{printf "%.2f" .On}};--lane:{{.Lane}}" data-aff="{{.Aff}}" data-tip="{{.Tip}}"><span class="b-pre"></span><span class="b-on"><span>{{.Label}}</span></span></div>{{else}}<span class="tl-empty">이 범위에 장애 없음</span>{{end}}
+        <i class="cur"></i>
+      </div>
+      <div class="xax tlax" aria-hidden="true">{{range .TimeTicks}}<span style="left:{{printf "%.2f" .Pos}}%">{{.Label}}</span>{{end}}<span class="now">지금</span></div>
     </div>
-    <h2>서비스</h2>
-    <div class="grid">
-      {{range .Services}}
-      <article class="card {{.Class}}">
-        <div class="head"><b>{{.Name}}</b><span class="badge {{.Class}}">{{.Status}}</span></div>
-        <div class="reason">{{.Reason}}</div>
-        <div>CPU {{.CPU}} · 지연 {{.Latency}} · 메모리 {{.Memory}} · 정상 {{.Healthy}}/{{.Total}}</div>
-        {{if .Unhealthy}}<details><summary>정상이 아닌 인스턴스 {{len .Unhealthy}}개</summary>
-          {{range .Unhealthy}}<div>{{.Pod}} ({{.Node}}) {{.State}} {{.Probe}}</div>{{end}}
-        </details>{{end}}
-        <div class="charts">
-          <figure><figcaption>CPU (limit 대비 %)</figcaption>{{template "chart" .CPUChart}}</figure>
-          <figure><figcaption>응답 지연 (ms)</figcaption>{{template "chart" .LatencyChart}}</figure>
+    <div class="inc-body">
+      <div class="sec-h">진행 중</div>
+      {{- range .Open}}
+      <article class="card s-{{.Class}}" tabindex="0" data-aff="{{.Aff}}">
+        <div class="card-h">{{template "icon" .Icon}}<h3 class="card-t">{{.Title}}</h3><span class="sev">{{.Severity}} #{{.ID}}</span></div>
+        <div class="card-b">
+          <div class="ctime" data-tip="{{.Tip}}">발생 {{.Started}} · 탐지 <span class="d">{{.DetectDelay}}</span> · 진행 {{.Elapsed}}</div>
+          {{template "evidence" .Evidence}}
+          {{template "affected" .}}
+          {{- range .Changes}}<div class="chg" tabindex="0" data-tip="{{.Tip}}">{{.At}} {{.Note}}</div>{{end}}
         </div>
       </article>
-      {{else}}<p class="none">서비스 없음</p>{{end}}
-    </div>
-    <h2>노드</h2>
-    <div class="grid">
-      {{range .Nodes}}
-      <article class="card {{.Class}}">
-        <div class="head"><b>{{.Name}}</b><span class="badge {{.Class}}">{{.Status}}</span></div>
-        <div class="reason">{{.Reason}}</div>
-        <div>CPU {{.CPU}} · 메모리 {{.Memory}} · Heartbeat {{.Heartbeat}}</div>
-        <div class="charts">
-          <figure><figcaption>CPU (%)</figcaption>{{template "chart" .CPUChart}}</figure>
-          <figure><figcaption>메모리 (%)</figcaption>{{template "chart" .MemoryChart}}</figure>
-        </div>
-      </article>
-      {{else}}<p class="none">노드 없음</p>{{end}}
+      {{- else}}
+      <p class="empty">진행 중인 장애가 없습니다.</p>
+      {{- end}}
+      <div class="sec-h">최근 복구</div>
+      <div>
+        {{- range .Closed}}
+        <details class="res s-{{.Class}}" data-aff="{{.Aff}}">
+          <summary data-tip="{{.Tip}}"><svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 L7.5 6 L4 9.5"></path></svg>{{template "icon" .Icon}}<span class="r-t">{{.Title}}</span><span class="r-tm">{{.Started}} → {{.Recovered}}</span></summary>
+          <div class="r-b">
+            <div class="ctime">발생 {{.Started}} → 탐지 <span class="d">{{.DetectDelay}}</span> → 복구 {{.Recovered}}</div>
+            {{template "evidence" .Evidence}}{{with .Recovery}}{{template "evidence" .}}{{end}}
+            {{template "affected" .}}
+            {{- range .Changes}}<div class="chg" tabindex="0" data-tip="{{.Tip}}">{{.At}} {{.Note}}</div>{{end}}
+          </div>
+        </details>
+        {{- else}}
+        <p class="empty">최근 복구한 장애가 없습니다.</p>
+        {{- end}}
+      </div>
     </div>
   </section>
-  <aside>
-    <h2>장애</h2>
-    <h3>발생 중 ({{len .Open}})</h3>
-    {{range .Open}}{{template "incident" .}}{{else}}<p class="none">없음</p>{{end}}
-    <h3>최근 복구 ({{len .Closed}})</h3>
-    {{range .Closed}}{{template "incident" .}}{{else}}<p class="none">없음</p>{{end}}
-  </aside>
 </main>
-{{else}}
-<main><p class="none">판정 정보 없음</p></main>
-{{end}}
+{{- else}}
+<main class="main nostate"><section class="panel empty-state"><h2>판정 정보 없음</h2><p>Detection Engine에서 판정 결과를 받은 적이 없습니다. 연결되면 자동 갱신으로 화면이 채워집니다.</p></section></main>
+{{- end}}
+</div>
+<div class="tip" id="tip" hidden></div>
+<script>
+(function () {
+  "use strict";
+  // 화면은 서버가 만들고 자동 갱신 때마다 새로 받는다. 이 스크립트는 마우스·키보드 동작만 맡는다:
+  // 툴팁(data-tip), 서비스 강조(data-svc, data-aff), 그래프 시간 커서와 그 시각의 서비스 값 목록.
+  var tip = document.getElementById("tip");
+  var main = document.querySelector("main.main");
+  var pin = main ? main.getAttribute("data-pin") || "" : "";  // 범례에서 고정한 서비스(주소의 focus)
+  var t0 = main ? Number(main.getAttribute("data-t0")) : 0;   // 첫 구간 시작(Unix 밀리초)
+  var step = main ? Number(main.getAttribute("data-step")) : 0; // 구간 길이(밀리초)
+  var hot = "", over = "", hlSvc = [], hlAff = null, cur = -1;
+
+  // 선마다 구간별 값과 헬스체크 실패 결과를 한 번만 읽어 둔다. 값이 없는 구간은 빈 글자다.
+  var lines = document.querySelectorAll("svg.ch g.ln");
+  lines.forEach(function (g) {
+    g.vals = g.getAttribute("data-v").split(",");
+    g.res = (g.getAttribute("data-r") || "").split(",");
+  });
+  var n = lines.length ? lines[0].vals.length : 0; // 구간 수
+
+  function pad(x) { return (x < 10 ? "0" : "") + x; }
+  function hms(t) {
+    var d = new Date(t);
+    return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + ":" + pad(d.getUTCSeconds());
+  }
+  function num(v) { return v < 100 ? v.toFixed(1) : String(Math.round(v)); }
+  function fmt(kind, v) {
+    if (kind === "cpu") return (v < 10 ? v.toFixed(1) : String(Math.round(v))) + "%";
+    return num(v) + (kind === "lat" ? " ms" : " MiB");
+  }
+
+  // 툴팁 내용은 textContent로 넣어 HTML로 해석하지 않는다. 첫 줄은 굵게 쓴다.
+  function addLine(text, cls) {
+    var d = document.createElement("div");
+    if (cls) d.className = cls;
+    d.textContent = text;
+    tip.appendChild(d);
+    return d;
+  }
+  function place(x, y) {
+    tip.hidden = false;
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = (x + 14 + w > window.innerWidth - 8 ? Math.max(8, x - w - 14) : x + 14) + "px";
+    tip.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, y + 16)) + "px";
+  }
+  function showTip(text, x, y) {
+    tip.textContent = "";
+    text.split("\n").forEach(function (l, i) { addLine(l, i === 0 ? "h" : ""); });
+    place(x, y);
+  }
+  // 그래프 툴팁: 그 시각의 서비스 값을 큰 순서로 모두 적는다. 실패 결과가 있으면 값 대신 결과를 적는다.
+  function chartTip(svg, i, hotId, x, y) {
+    var kind = svg.getAttribute("data-kind");
+    var rows = [];
+    svg.querySelectorAll("g.ln").forEach(function (g) {
+      var v = g.vals[i];
+      rows.push({id: g.getAttribute("data-svc"), name: g.getAttribute("data-name"), c: g.getAttribute("data-c"),
+        v: v === "" || v === undefined ? null : Number(v), r: g.res[i] || ""});
+    });
+    rows.sort(function (a, b) { return (b.v === null ? -1 : b.v) - (a.v === null ? -1 : a.v); });
+    tip.textContent = "";
+    addLine(hms(t0 + i * step) + " UTC", "h");
+    rows.forEach(function (row) {
+      var d = addLine("", "tr c" + row.c + (row.id === hotId ? " on" : ""));
+      d.appendChild(document.createElement("i"));
+      var a = document.createElement("span");
+      a.textContent = row.name;
+      d.appendChild(a);
+      var b = document.createElement("span");
+      b.textContent = row.r ? row.r : row.v !== null ? fmt(kind, row.v) : "수집 없음";
+      d.appendChild(b);
+    });
+    place(x, y);
+  }
+
+  // 강조할 서비스: 고정한 서비스 > 그래프에서 가장 가까운 선 > 마우스를 올린 서비스 칸·범례 > 장애·노드의 영향 서비스
+  function applyFocus() {
+    var ids = pin ? [pin] : hot ? [hot] : over ? [over] : hlSvc;
+    var on = ids.length > 0;
+    document.querySelectorAll("svg.ch, .legend").forEach(function (el) { el.classList.toggle("focus", on); });
+    document.querySelectorAll("svg.ch [data-svc], .legend [data-svc]").forEach(function (el) {
+      el.classList.toggle("on", ids.indexOf(el.getAttribute("data-svc")) >= 0);
+    });
+    // SVG는 나중에 그린 것이 위에 보이므로 강조한 선을 묶음 끝으로 옮긴다.
+    document.querySelectorAll("svg.ch g.lines").forEach(function (g) {
+      g.querySelectorAll("g.ln.on").forEach(function (l) { g.appendChild(l); });
+    });
+  }
+  // 장애·노드에 마우스를 올리면 영향받는 칸(data-target)과 그 서비스의 선을 강조한다.
+  function setHL(aff) {
+    if (aff === hlAff) return;
+    hlAff = aff;
+    var set = aff ? aff.split(" ") : [];
+    document.querySelectorAll("[data-target]").forEach(function (el) {
+      el.classList.toggle("hl", set.indexOf(el.getAttribute("data-target")) >= 0);
+    });
+    document.querySelectorAll(".tl .bar").forEach(function (el) {
+      el.classList.toggle("hl", aff !== null && el.getAttribute("data-aff") === aff);
+    });
+    if (main) main.classList.toggle("has-hl", set.length > 0);
+    hlSvc = set.filter(function (t) { return t.indexOf("service:") === 0; }).map(function (t) { return t.slice(8); });
+    applyFocus();
+  }
+
+  // 시간 커서: 그래프는 viewBox 좌표(폭 600), 타임라인은 % 위치로 같은 구간에 세로선을 놓는다.
+  function setCursor(i) {
+    cur = i;
+    var x = ((i + 0.5) / n * 600).toFixed(1);
+    document.querySelectorAll("svg.ch .cur").forEach(function (c) { c.setAttribute("x1", x); c.setAttribute("x2", x); });
+    document.querySelectorAll(".tl .cur").forEach(function (c) { c.style.left = ((i + 0.5) / n * 100) + "%"; });
+  }
+  function clearCursor() {
+    if (cur < 0) return;
+    cur = -1;
+    document.querySelectorAll("svg.ch .cur").forEach(function (c) { c.setAttribute("x1", "-9999"); c.setAttribute("x2", "-9999"); });
+    document.querySelectorAll(".tl .cur").forEach(function (c) { c.style.left = "-9999px"; });
+  }
+
+  document.addEventListener("pointermove", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var plot = n > 0 ? t.closest("[data-plot]") : null;
+    if (plot) {
+      var r = plot.getBoundingClientRect();
+      var i = Math.max(0, Math.min(n - 1, Math.floor((e.clientX - r.left) / r.width * n)));
+      setCursor(i);
+      if (plot.hasAttribute("data-kind")) {
+        // 마우스와 가장 가까운 선(12px 안)을 그 서비스로 보고 강조한다. 값 v의 화면 높이는 (1 - v/max) × 높이다.
+        var max = Number(plot.getAttribute("data-max")), y = e.clientY - r.top, best = "", bd = 12;
+        plot.querySelectorAll("g.ln").forEach(function (g) {
+          var v = g.vals[i];
+          if (v === "" || v === undefined) return;
+          var d = Math.abs((1 - Math.min(Number(v), max) / max) * r.height - y);
+          if (d < bd) { bd = d; best = g.getAttribute("data-svc"); }
+        });
+        if (best !== hot) { hot = best; applyFocus(); }
+        chartTip(plot, i, pin || hot || over, e.clientX, e.clientY);
+        return;
+      }
+      var bar = t.closest("[data-tip]");
+      showTip(bar && plot.contains(bar) ? bar.getAttribute("data-tip") : hms(t0 + i * step) + " UTC", e.clientX, e.clientY);
+      return;
+    }
+    clearCursor();
+    if (hot) { hot = ""; applyFocus(); }
+    var el = t.closest("[data-tip]");
+    if (el) showTip(el.getAttribute("data-tip"), e.clientX, e.clientY); else tip.hidden = true;
+  });
+  document.addEventListener("pointerover", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var a = t.closest("[data-aff]");
+    setHL(a ? a.getAttribute("data-aff") : null);
+    var sv = t.closest(".tile[data-svc], .lg[data-svc]"), id = sv ? sv.getAttribute("data-svc") : "";
+    if (id !== over) { over = id; applyFocus(); }
+  });
+  document.documentElement.addEventListener("pointerleave", function () {
+    tip.hidden = true;
+    clearCursor();
+    setHL(null);
+    hot = "";
+    over = "";
+    applyFocus();
+  });
+  // 키보드: 칸·카드에 초점이 오면 마우스를 올린 것과 같이 툴팁과 강조를 보여 준다.
+  document.addEventListener("focusin", function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var el = t.closest("[data-tip]");
+    if (el) { var r = el.getBoundingClientRect(); showTip(el.getAttribute("data-tip"), r.left, r.bottom - 8); } else tip.hidden = true;
+    var a = t.closest("[data-aff]");
+    setHL(a ? a.getAttribute("data-aff") : null);
+    var sv = t.closest(".tile[data-svc], .lg[data-svc]");
+    over = sv ? sv.getAttribute("data-svc") : "";
+    applyFocus();
+  });
+  document.addEventListener("focusout", function () { tip.hidden = true; });
+  applyFocus();
+})();
+</script>
 </body>
 </html>
-{{define "chart"}}{{if .Empty}}<div class="nodata">데이터 없음</div>{{else}}<svg class="chart" viewBox="0 0 200 48" preserveAspectRatio="none">
-{{if .HasLine}}<line x1="0" x2="200" y1="{{printf "%.1f" .LineY}}" y2="{{printf "%.1f" .LineY}}"/>{{end}}
-{{range .Lines}}<polyline points="{{.}}"/>{{end}}
-{{range .Dots}}<circle cx="{{printf "%.1f" .X}}" cy="{{printf "%.1f" .Y}}" r="1.5"/>{{end}}
-</svg>{{end}}<div class="axis">0 ~ {{printf "%g" .Max}}{{if .HasLine}} · 기준선 {{printf "%g" .Threshold}}{{end}}</div>{{end}}
-{{define "incident"}}<div class="incident {{.Class}}">
-  <div><span class="badge {{.Class}}">{{.Severity}}</span> {{.State}} · <b>{{.Title}}</b></div>
-  <div class="times">시작 {{.Started}} · 탐지 {{.Detected}}{{if .Recovered}} · 복구 {{.Recovered}}{{end}}</div>
-  <div class="target">대상 {{.Target}}{{if .Affected}} · 영향 {{range $i, $a := .Affected}}{{if $i}}, {{end}}{{$a}}{{end}}{{end}}</div>
-  <div>근거: {{.Evidence.Note}}{{if or .Evidence.Threshold .Evidence.Required}} ({{if .Evidence.Threshold}}기준 {{.Evidence.Threshold}}{{end}}{{if and .Evidence.Threshold .Evidence.Required}}, {{end}}{{.Evidence.Required}}){{end}}</div>
-  <details><summary>근거 샘플·복구 근거·변경 기록</summary>
-    {{template "samples" .Evidence}}
-    {{with .Recovery}}<div>복구 근거: {{.Note}}</div>{{template "samples" .}}{{end}}
-    {{range .Changes}}<div>{{.At}} <span class="badge {{.Class}}">{{.Severity}}</span> {{.Note}}</div>{{end}}
-  </details>
-</div>{{end}}
-{{define "samples"}}{{if .Samples}}<table class="samples">{{range .Samples}}<tr><td>{{.At}}</td><td>{{.Target}}</td><td>{{.Value}}</td><td>{{.Result}}</td></tr>{{end}}</table>{{end}}{{end}}
+{{define "icon"}}<svg class="ico" viewBox="0 0 12 12" aria-hidden="true">
+{{- if eq . "UP"}}<circle class="f" cx="6" cy="6" r="5"></circle>
+{{- else if eq . "WARN"}}<path class="f" d="M6 0.8 L11.6 11 H0.4 Z"></path>
+{{- else if eq . "DOWN"}}<rect class="f" x="1" y="1" width="10" height="10" rx="1.5"></rect>
+{{- else if eq . "SUSPECTED"}}<circle class="o" cx="6" cy="6" r="4.6" stroke-dasharray="2.4 1.8"></circle>
+{{- else if eq . "UNREACHABLE"}}<rect class="o" x="1.2" y="1.2" width="9.6" height="9.6" rx="1.5" stroke-dasharray="2.4 1.8"></rect><path class="o" d="M4 4 L8 8 M8 4 L4 8"></path>
+{{- else}}<circle class="o" cx="6" cy="6" r="4.6"></circle>
+{{- end}}</svg>{{end}}
+{{define "values"}}{{range $i, $v := .}}{{if $i}}<span class="sep"> · </span>{{end}}<span{{if $v.Class}} class="{{$v.Class}}"{{end}}>{{$v.Text}}</span>{{end}}{{end}}
+{{define "evidence"}}{{if .Tip}}<div class="evl" tabindex="0" data-tip="{{.Tip}}">{{if .Label}}<span class="evk">{{.Label}}</span>{{end}}{{range .Chips}}<span class="chip{{if .Class}} {{.Class}}{{end}}"{{if .Tip}} data-tip="{{.Tip}}"{{end}}>{{.Text}}</span>{{else}}<span class="evn">{{.Note}}</span>{{end}}{{if .Crit}}<span class="crit">{{.Crit}}</span>{{end}}</div>{{end}}{{end}}
+{{define "affected"}}{{if .Affected}}<div class="aff">{{range .Affected}}<span class="tag{{if .Node}} n{{end}}">{{.Name}}</span>{{end}}{{if .MoreAffected}}<span class="tag" tabindex="0" data-tip="{{.MoreTip}}">+{{.MoreAffected}}</span>{{end}}</div>{{end}}{{end}}

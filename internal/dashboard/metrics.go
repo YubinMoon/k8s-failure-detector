@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/YubinMoon/k8s-failure-detector/internal/detect"
@@ -27,15 +29,27 @@ func (s Series) Last() *float64 {
 
 // ServiceMetrics는 서비스 하나의 그래프 점이다.
 type ServiceMetrics struct {
-	CPU     Series // CPU 사용률(limit 대비 %), 인스턴스 중 최대
-	Latency Series // 헬스체크 지연(ms), 결과가 ok인 것 중 인스턴스 최대
-	Memory  Series // 메모리(MiB), 인스턴스 합
+	CPU     Series   // CPU 사용률(limit 대비 %), 인스턴스 중 최대
+	Latency Series   // 헬스체크 지연(ms), 결과가 ok인 것 중 인스턴스 최대
+	Memory  Series   // 메모리(MiB), 인스턴스 합
+	Fail    []string // 구간별 헬스체크 실패 결과(timeout 등). 실패한 인스턴스가 없으면 ""
 }
 
-// NodeMetrics는 노드 하나의 그래프 점이다.
+// NodeMetrics는 노드 하나의 그래프 점과 최근 값이다.
 type NodeMetrics struct {
 	CPU    Series // %
 	Memory Series // %
+
+	// 아래는 범위 안 마지막 값이다. 노드 칸의 툴팁에만 쓴다. 값이 없으면 nil이다.
+	RxBps, TxBps *float64 // 마지막 보고의 인터페이스 수신·송신 합(bytes/s)
+	SendFailures *uint64  // 마지막 Heartbeat의 누적 전송 실패 수
+	Peers        []PeerRTT
+}
+
+// PeerRTT는 다른 노드의 Agent가 이 노드로 잰 마지막 TCP 연결 결과다.
+type PeerRTT struct {
+	From, Result string
+	Ms           *float64
 }
 
 // Metrics는 화면에 그릴 서비스·노드별 그래프 점이다.
@@ -76,6 +90,7 @@ type podPoint struct {
 	at                   time.Time
 	service              string // <namespace>/<service>
 	cpu, latency, memory *float64
+	fail                 string // 헬스체크 실패 결과. 성공이거나 해당 없음이면 ""
 }
 
 // buildMetrics는 조회 응답을 서비스·노드별 그래프 점으로 바꾼다.
@@ -84,7 +99,7 @@ func buildMetrics(resp *detpb.QueryResponse, now time.Time, rng time.Duration, s
 	b := newBuckets(now, rng)
 	m := Metrics{Services: map[string]ServiceMetrics{}, Nodes: map[string]NodeMetrics{}}
 	for _, id := range services {
-		m.Services[id] = ServiceMetrics{CPU: make(Series, b.n), Latency: make(Series, b.n), Memory: make(Series, b.n)}
+		m.Services[id] = ServiceMetrics{CPU: make(Series, b.n), Latency: make(Series, b.n), Memory: make(Series, b.n), Fail: make([]string, b.n)}
 	}
 	for _, name := range nodes {
 		m.Nodes[name] = NodeMetrics{CPU: make(Series, b.n), Memory: make(Series, b.n)}
@@ -131,9 +146,15 @@ func buildMetrics(resp *detpb.QueryResponse, now time.Time, rng time.Duration, s
 	}
 	for _, p := range resp.GetProbes() {
 		k := podKey{node: p.GetNode(), at: p.GetObservedAt().AsTime().UnixNano(), pod: p.GetTargetPod()}
-		// 실패한 헬스체크는 지연 값이 없다. 실패는 상태와 장애 목록으로 보여 준다.
-		if pt := points[k]; pt != nil && p.GetResult() == pb.ProbeResult_PROBE_RESULT_OK {
+		// 실패한 헬스체크는 지연 값이 없다. 실패 결과는 따로 남겨 그래프 위쪽에 표시한다.
+		pt := points[k]
+		if pt == nil {
+			continue
+		}
+		if p.GetResult() == pb.ProbeResult_PROBE_RESULT_OK {
 			pt.latency = p.LatencyMs
+		} else if failed(p.GetResult()) {
+			pt.fail = resultName(p.GetResult())
 		}
 	}
 	for k, pt := range points {
@@ -160,17 +181,115 @@ func buildMetrics(resp *detpb.QueryResponse, now time.Time, rng time.Duration, s
 	// 3) 인스턴스 값을 서비스 값으로 합친다. CPU·지연은 최대, 메모리는 합이다.
 	for s, pods := range latest {
 		var cpu, latency, memory []*float64
-		for _, pt := range pods {
+		fail := ""
+		for _, pod := range sortedKeys(pods) { // 실패 결과가 여럿이면 Pod 이름순 첫 번째를 쓴다
+			pt := pods[pod]
 			cpu = append(cpu, pt.cpu)
 			latency = append(latency, pt.latency)
 			memory = append(memory, pt.memory)
+			if fail == "" {
+				fail = pt.fail
+			}
 		}
 		sm := m.Services[s.service]
 		sm.CPU[s.i] = highest(cpu)
 		sm.Latency[s.i] = highest(latency)
 		sm.Memory[s.i] = total(memory)
+		sm.Fail[s.i] = fail
 	}
+
+	addNodeDetails(resp, b, m.Nodes)
 	return m
+}
+
+// addNodeDetails는 노드 칸 툴팁에 쓰는 마지막 값(네트워크, 다른 노드에서 잰 연결, 전송 실패)을 채운다.
+func addNodeDetails(resp *detpb.QueryResponse, b buckets, nodes map[string]NodeMetrics) {
+	// 네트워크: 노드마다 마지막 관측 시각의 인터페이스 값을 더한다.
+	lastIface := map[string]time.Time{}
+	for _, r := range resp.GetInterfaces() {
+		if t := r.GetObservedAt().AsTime(); b.index(t) >= 0 && t.After(lastIface[r.GetNode()]) {
+			lastIface[r.GetNode()] = t
+		}
+	}
+	for _, r := range resp.GetInterfaces() {
+		nm, found := nodes[r.GetNode()]
+		if !found || !r.GetObservedAt().AsTime().Equal(lastIface[r.GetNode()]) {
+			continue
+		}
+		nm.RxBps, nm.TxBps = add(nm.RxBps, r.RxBps), add(nm.TxBps, r.TxBps)
+		nodes[r.GetNode()] = nm
+	}
+
+	// 다른 노드에서 잰 연결: (대상 노드, 출발 노드)마다 마지막 행을 쓴다.
+	type pair struct{ to, from string }
+	lastProbe := map[pair]*detpb.NodeProbeRow{}
+	for _, r := range resp.GetNodeProbes() {
+		k := pair{to: r.GetTargetNode(), from: r.GetNode()}
+		t := r.GetObservedAt().AsTime()
+		if old := lastProbe[k]; b.index(t) >= 0 && (old == nil || t.After(old.GetObservedAt().AsTime())) {
+			lastProbe[k] = r
+		}
+	}
+	for k, r := range lastProbe {
+		if nm, found := nodes[k.to]; found {
+			nm.Peers = append(nm.Peers, PeerRTT{From: k.from, Result: resultName(r.GetTcpResult()), Ms: r.TcpLatencyMs})
+			nodes[k.to] = nm
+		}
+	}
+	for name, nm := range nodes {
+		sort.Slice(nm.Peers, func(i, j int) bool { return nm.Peers[i].From < nm.Peers[j].From })
+		nodes[name] = nm
+	}
+
+	// 전송 실패: 노드마다 마지막으로 받은 Heartbeat의 값이다.
+	lastHB := map[string]time.Time{}
+	for _, r := range resp.GetHeartbeats() {
+		nm, found := nodes[r.GetNode()]
+		t := r.GetReceivedAt().AsTime()
+		if !found || b.index(t) < 0 || !t.After(lastHB[r.GetNode()]) {
+			continue
+		}
+		lastHB[r.GetNode()] = t
+		v := r.GetSendFailures()
+		nm.SendFailures = &v
+		nodes[r.GetNode()] = nm
+	}
+}
+
+// add는 두 값의 합이다. 한쪽이 비어 있으면 다른 쪽을 쓴다.
+func add(a, b *float64) *float64 {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	v := *a + *b
+	return &v
+}
+
+// failed는 헬스체크 결과가 실패인지 본다. 성공, 해당 없음(열린 포트 없음), 0번 값은 실패가 아니다.
+func failed(r pb.ProbeResult) bool {
+	return r != pb.ProbeResult_PROBE_RESULT_OK && r != pb.ProbeResult_PROBE_RESULT_NOT_APPLICABLE &&
+		r != pb.ProbeResult_PROBE_RESULT_UNSPECIFIED
+}
+
+// resultName은 proto enum을 짧은 이름으로 바꾼다(PROBE_RESULT_TIMEOUT → timeout). Detection Engine과 같은 이름이다.
+func resultName(r pb.ProbeResult) string {
+	if r == pb.ProbeResult_PROBE_RESULT_UNSPECIFIED {
+		return ""
+	}
+	return strings.ToLower(strings.TrimPrefix(r.String(), "PROBE_RESULT_"))
+}
+
+// sortedKeys는 맵의 키를 이름순으로 돌려준다(결과를 매번 같게 하기 위해서다).
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // memoryMiB는 Pod 하나의 컨테이너 메모리 합(MiB)이다.

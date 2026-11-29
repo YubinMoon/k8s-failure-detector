@@ -57,7 +57,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	in := pageInput{
 		Now: now, Range: parseRange(q.Get("range")), Refresh: q.Get("refresh") != "off",
-		RefreshSec: int(s.cfg.RefreshInterval / time.Second), StaleAfter: s.cfg.StateStaleAfter,
+		RefreshSec: int(s.cfg.RefreshInterval / time.Second), StaleAfter: s.cfg.StateStaleAfter, Focus: q.Get("focus"),
 	}
 
 	// 1) 판정 결과. 실패하면 마지막으로 받은 결과를 쓴다.

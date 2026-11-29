@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -146,4 +147,51 @@ func TestBuildMetricsServiceWithoutLimit(t *testing.T) {
 	m := buildMetrics(&r.resp, at(60), time.Minute, []string{"shop/load"}, nil)
 	same(t, "load CPU", m.Services["shop/load"].CPU, nil, nil, nil, nil, nil, nil)
 	same(t, "load 메모리", m.Services["shop/load"].Memory, 10.0, nil, nil, nil, nil, nil)
+}
+
+// 헬스체크가 실패한 구간에는 실패 결과를 남긴다. not_applicable은 실패가 아니다.
+func TestBuildMetricsServiceFails(t *testing.T) {
+	var r rows
+	r.pod("node-a", 0, "cart-1", "cart", ok, f64(3))
+	r.pod("node-a", 10, "cart-1", "cart", timeout, nil)
+	r.pod("node-b", 10, "cart-2", "cart", ok, f64(4))
+	r.pod("node-a", 20, "cart-1", "cart", pb.ProbeResult_PROBE_RESULT_NOT_APPLICABLE, nil)
+	m := buildMetrics(&r.resp, at(60), time.Minute, []string{"shop/cart"}, nil)
+	want := []string{"", "timeout", "", "", "", ""}
+	if got := m.Services["shop/cart"].Fail; !reflect.DeepEqual(got, want) {
+		t.Errorf("실패 = %q, 기대 %q", got, want)
+	}
+}
+
+// 노드의 최근 네트워크 사용량(인터페이스 합), 다른 노드에서 잰 TCP 연결 시간, Agent 전송 실패 수를 구한다.
+func TestBuildMetricsNodeDetails(t *testing.T) {
+	var r rows
+	ts := func(sec int) *timestamppb.Timestamp { return timestamppb.New(at(sec)) }
+	r.resp.Interfaces = []*detpb.InterfaceRow{
+		{ObservedAt: ts(45), Node: "node-a", Iface: "eth0", RxBps: f64(1), TxBps: f64(1)},
+		{ObservedAt: ts(55), Node: "node-a", Iface: "eth0", RxBps: f64(100), TxBps: f64(50)},
+		{ObservedAt: ts(55), Node: "node-a", Iface: "eth1", RxBps: f64(20), TxBps: f64(5)},
+	}
+	r.resp.NodeProbes = []*detpb.NodeProbeRow{
+		{ObservedAt: ts(45), Node: "node-b", TargetNode: "node-a", TcpResult: ok, TcpLatencyMs: f64(9)},
+		{ObservedAt: ts(55), Node: "node-b", TargetNode: "node-a", TcpResult: ok, TcpLatencyMs: f64(1.5)},
+		{ObservedAt: ts(55), Node: "node-c", TargetNode: "node-a", TcpResult: timeout},
+		{ObservedAt: ts(55), Node: "node-a", TargetNode: "node-b", TcpResult: ok, TcpLatencyMs: f64(2)},
+	}
+	r.resp.Heartbeats = []*detpb.HeartbeatRow{
+		{ReceivedAt: ts(50), Node: "node-a", SendFailures: 1},
+		{ReceivedAt: ts(40), Node: "node-a", SendFailures: 0},
+	}
+	m := buildMetrics(&r.resp, at(60), time.Minute, nil, []string{"node-a"})
+	a := m.Nodes["node-a"]
+	if a.RxBps == nil || *a.RxBps != 120 || a.TxBps == nil || *a.TxBps != 55 {
+		t.Errorf("네트워크 = %v / %v, 기대 120 / 55", show(a.RxBps), show(a.TxBps))
+	}
+	if a.SendFailures == nil || *a.SendFailures != 1 {
+		t.Errorf("전송 실패 = %v, 기대 1", a.SendFailures)
+	}
+	want := []PeerRTT{{From: "node-b", Result: "ok", Ms: f64(1.5)}, {From: "node-c", Result: "timeout"}}
+	if !reflect.DeepEqual(a.Peers, want) {
+		t.Errorf("다른 노드에서 잰 연결 = %+v, 기대 %+v", a.Peers, want)
+	}
 }
