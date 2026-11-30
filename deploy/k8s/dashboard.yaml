@@ -58,7 +58,8 @@ spec:
                     operator: DoesNotExist
       containers:
         - name: dashboard
-          image: failure-detector/dashboard:kind-dev
+          # GitHub 컨테이너 레지스트리에서 받습니다.
+          image: ghcr.io/yubinmoon/failure-detector/dashboard:v1.0
           # 노드에 이미지가 이미 있으면 내려받지 않고 그대로 씁니다.
           imagePullPolicy: IfNotPresent
           # ConfigMap의 모든 항목을 환경 변수로 넣습니다.

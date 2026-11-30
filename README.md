@@ -71,7 +71,8 @@ Web UI 대시보드 (서비스 상태 · 리소스/통신 차트 · 장애 패�
 ### 준비
 
 - **Kubernetes 클러스터**: 노드가 cgroup v2(리눅스의 자원 사용량 관리 기능)와 containerd(컨테이너 실행 프로그램)를 쓰는 클러스터에서 확인했습니다. 로컬에서는 kind(Docker 컨테이너를 노드로 쓰는 도구)로 만들 수 있습니다.
-- **도구**: Docker, kubectl(Kubernetes 명령줄 도구)이 필요합니다. 로컬에서 클러스터를 만들 때만 kind도 필요합니다. 직접 빌드하거나 단위 테스트를 돌리려면 Go 1.27.3 이상이 필요합니다.
+- **도구**: kubectl(Kubernetes 명령줄 도구)이 필요합니다. 로컬에서 kind로 클러스터를 만들 때는 Docker와 kind도 필요합니다. 이미지를 직접 빌드할 때는 Docker, 단위 테스트를 돌릴 때는 Go 1.27.3 이상이 필요합니다.
+- **이미지**: 네 구성 요소의 Docker 이미지(`linux/amd64`)는 GitHub 컨테이너 레지스트리(`ghcr.io`, 이미지를 올리고 내려받는 저장 서버)에 있습니다. 클러스터 노드가 직접 내려받으므로 노드에서 외부 인터넷에 접속할 수 있어야 합니다.
 
 ### 1. 클러스터 만들기 (kind)
 
@@ -92,65 +93,9 @@ kubectl wait -n kube-system --for=condition=ready pod -l k8s-app=calico-node --t
 
 학교 클라우드(DKU Cloud, Apache CloudStack)에서 클러스터를 만든 방법과 kind와 달라지는 설정은 [학교 클라우드 테스트 계획](docs/tests/cloudstack-test.md)에 정리했습니다.
 
-### 2. 이미지 빌드
+### 2. 대상 앱 배포 (Online Boutique)
 
-네 구성 요소의 Docker 이미지를 만듭니다. `Dockerfile`은 하나이고, `--target`은 그 안에서 어떤 구성 요소의 이미지를 만들지 고르는 옵션입니다. 매니페스트(Kubernetes에 무엇을 띄울지 적은 파일, `deploy/k8s/`)는 아래 이름과 태그를 씁니다.
-
-저장소 루트에서 한 줄씩 실행합니다. `-t`는 이미지 이름과 태그를 정하는 옵션이고, 마지막의 `.`은 현재 폴더를 뜻합니다.
-
-```sh
-# Monitoring Agent 이미지
-docker build --target agent -t failure-detector/agent:kind-dev .
-
-# Metrics Collector 이미지
-docker build --target collector -t failure-detector/collector:kind-dev .
-
-# Detection Engine 이미지
-docker build --target detector -t failure-detector/detector:kind-dev .
-
-# Dashboard 이미지
-docker build --target dashboard -t failure-detector/dashboard:kind-dev .
-```
-
-이미지를 레지스트리(이미지를 올리고 내려받는 저장 서버)에 올리지 않으므로 클러스터 노드에 직접 넣습니다. 클러스터 종류에 맞는 방법 하나를 따릅니다.
-
-#### kind
-
-만든 이미지 4개를 `failure-detector`라는 이름의 kind 클러스터 노드에 하나씩 넣습니다.
-
-```sh
-kind load docker-image --name failure-detector failure-detector/agent:kind-dev
-kind load docker-image --name failure-detector failure-detector/collector:kind-dev
-kind load docker-image --name failure-detector failure-detector/detector:kind-dev
-kind load docker-image --name failure-detector failure-detector/dashboard:kind-dev
-```
-
-#### 그 밖의 클러스터
-
-아래는 Agent 이미지를 노드 하나에 넣는 예시입니다. 먼저 이미지를 만든 PC에서 이미지를 파일로 저장하고 노드에 복사한 뒤, 노드에 접속합니다.
-
-```sh
-# 이미지를 파일로 저장
-docker save -o agent.tar failure-detector/agent:kind-dev
-
-# 파일을 노드의 홈 디렉터리에 복사
-scp agent.tar <사용자>@<노드 주소>:
-
-# 노드에 접속
-ssh <사용자>@<노드 주소>
-```
-
-접속한 노드 안에서 파일을 containerd에 넣습니다.
-
-```sh
-sudo ctr -n k8s.io images import agent.tar
-```
-
-나머지 이미지 3개도 같은 방법으로 넣고, 모든 노드에 반복합니다.
-
-### 3. 대상 앱 배포 (Online Boutique)
-
-모니터링할 대상 앱을 `boutique` 네임스페이스(클러스터 안에서 리소스를 나누어 담는 공간)에 배포합니다. 공식 매니페스트를 수정하지 않고 그대로 씁니다.
+모니터링할 대상 앱을 `boutique` 네임스페이스(클러스터 안에서 리소스를 나누어 담는 공간)에 배포합니다. 공식 매니페스트(Kubernetes에 무엇을 띄울지 적은 파일)를 수정하지 않고 그대로 씁니다.
 
 ```sh
 # 네임스페이스 만들기
@@ -163,7 +108,7 @@ kubectl apply -n boutique -f https://raw.githubusercontent.com/GoogleCloudPlatfo
 kubectl wait -n boutique --for=condition=available deploy --all --timeout=10m
 ```
 
-### 4. 모니터링 배포
+### 3. 모니터링 배포
 
 노드 장애 실험에 쓸 노드가 있으면 먼저 라벨(리소스에 붙이는 이름표)을 붙입니다. 그러면 Collector·Detection Engine·Dashboard가 그 노드에 놓이지 않습니다. 그런 노드가 없으면 건너뜁니다.
 
@@ -171,7 +116,7 @@ kubectl wait -n boutique --for=condition=available deploy --all --timeout=10m
 kubectl label node <노드 이름> failure-detector/node-fault-target=true
 ```
 
-`deploy/k8s/` 폴더의 매니페스트를 모두 적용해 네 구성 요소를 배포합니다.
+`deploy/k8s/` 폴더의 매니페스트를 모두 적용해 네 구성 요소를 배포합니다. 매니페스트에 레지스트리의 이미지 이름이 적혀 있어 따로 빌드하지 않아도 됩니다.
 
 ```sh
 kubectl apply -f deploy/k8s/
@@ -197,7 +142,7 @@ kubectl rollout status -n monitoring deploy/dashboard
 - **Collector 저장소**: PVC(저장 공간을 요청하는 리소스) `collector-data`(2Gi)를 씁니다. 기본 저장소 클래스(저장 공간을 자동으로 만들어 주는 설정)가 없는 클러스터는 `local` PV(노드의 디스크를 쓰는 저장 공간)를 먼저 만듭니다([Metrics Collector 문서](docs/components/metrics-collector.md) 7절).
 - **설정**: 판정 기준값, 연속 횟수, 주기 같은 설정은 `deploy/k8s/`의 ConfigMap(설정값을 담는 리소스)에서 바꿉니다. 항목은 구성 요소별 문서의 7절에 있습니다.
 
-### 5. 화면 열기
+### 4. 화면 열기
 
 port-forward(클러스터 안의 서비스를 내 PC의 포트로 연결하는 기능)로 Dashboard를 8080 포트에 연결합니다. 이 명령이 실행되는 동안에만 접속할 수 있습니다.
 
@@ -206,6 +151,84 @@ kubectl port-forward -n monitoring svc/dashboard 8080:8080
 ```
 
 브라우저에서 `http://127.0.0.1:8080/`을 엽니다. 1440×900 이상의 화면에서 스크롤 없이 보이도록 만들었습니다.
+
+### 직접 빌드할 때 (선택)
+
+코드를 고쳤거나 레지스트리에서 이미지를 받을 수 없을 때만 따릅니다. 레지스트리 이미지를 그대로 쓰면 건너뜁니다.
+
+#### 이미지 빌드
+
+`Dockerfile`은 하나이고, `--target`은 그 안에서 어떤 구성 요소의 이미지를 만들지 고르는 옵션입니다. 아래처럼 매니페스트(`deploy/k8s/`)에 적힌 이름과 태그로 만들면 매니페스트를 고치지 않아도 됩니다.
+
+저장소 루트에서 한 줄씩 실행합니다. `-t`는 이미지 이름과 태그를 정하는 옵션이고, 마지막의 `.`은 현재 폴더를 뜻합니다.
+
+```sh
+# Monitoring Agent 이미지
+docker build --target agent -t ghcr.io/yubinmoon/failure-detector/agent:v1.0 .
+
+# Metrics Collector 이미지
+docker build --target collector -t ghcr.io/yubinmoon/failure-detector/collector:v1.0 .
+
+# Detection Engine 이미지
+docker build --target detector -t ghcr.io/yubinmoon/failure-detector/detector:v1.0 .
+
+# Dashboard 이미지
+docker build --target dashboard -t ghcr.io/yubinmoon/failure-detector/dashboard:v1.0 .
+```
+
+만든 이미지는 클러스터의 모든 노드에 직접 넣습니다. 노드에 같은 이름의 이미지가 있으면 그것을 쓰고, 없으면 레지스트리에서 내려받습니다. 클러스터 종류에 맞는 방법 하나를 따릅니다.
+
+#### kind
+
+만든 이미지 4개를 `failure-detector`라는 이름의 kind 클러스터 노드에 하나씩 넣습니다.
+
+```sh
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/agent:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/collector:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/detector:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/dashboard:v1.0
+```
+
+#### 그 밖의 클러스터
+
+아래는 Agent 이미지를 노드 하나에 넣는 예시입니다. 먼저 이미지를 만든 PC에서 이미지를 파일로 저장하고 노드에 복사한 뒤, 노드에 접속합니다.
+
+```sh
+# 이미지를 파일로 저장
+docker save -o agent.tar ghcr.io/yubinmoon/failure-detector/agent:v1.0
+
+# 파일을 노드의 홈 디렉터리에 복사
+scp agent.tar <사용자>@<노드 주소>:
+
+# 노드에 접속
+ssh <사용자>@<노드 주소>
+```
+
+접속한 노드 안에서 파일을 containerd에 넣습니다.
+
+```sh
+sudo ctr -n k8s.io images import agent.tar
+```
+
+나머지 이미지 3개도 같은 방법으로 넣고, 모든 노드에 반복합니다.
+
+#### 이미 배포한 경우
+
+모니터링을 이미 배포했다면 Pod를 다시 만들어야 새로 넣은 이미지를 씁니다.
+
+```sh
+# Monitoring Agent
+kubectl rollout restart -n monitoring ds/monitoring-agent
+
+# Metrics Collector
+kubectl rollout restart -n monitoring deploy/metrics-collector
+
+# Detection Engine
+kubectl rollout restart -n monitoring deploy/detection-engine
+
+# Dashboard
+kubectl rollout restart -n monitoring deploy/dashboard
+```
 
 ### 단위 테스트
 
