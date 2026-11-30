@@ -1,0 +1,22 @@
+# 저장소 클래스가 없는 클러스터에서 Collector PVC(monitoring/collector-data)와 묶을 local 볼륨.
+# 적용 전에 Collector를 둘 worker에 라벨 failure-detector/collector-data=true를 붙이고,
+# 그 노드에 /var/lib/failure-detector를 65532 소유, 권한 700으로 만들어 둔다.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: collector-data
+spec:
+  capacity:
+    storage: 2Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:                           # 이 PVC만 이 볼륨을 쓴다
+    namespace: monitoring
+    name: collector-data
+  local:
+    path: /var/lib/failure-detector   # 배포 전에 65532 소유로 만들어 둔다
+  nodeAffinity:                       # 라벨을 붙인 노드에서만 쓴다
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: failure-detector/collector-data, operator: In, values: ["true"]}
