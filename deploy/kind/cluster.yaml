@@ -1,10 +1,14 @@
 # kind 테스트용 클러스터 (docs/tests/kind-test.md 5절)
+# kind(Docker 컨테이너를 노드로 쓰는 Kubernetes)로 노드 3개짜리 클러스터를 만듭니다.
+#   - Cluster: control-plane 1개와 worker 2개, 네트워크 설정
+# kubectl이 아니라 `kind create cluster --config`에 넘기는 파일입니다.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: failure-detector
 networking:
   disableDefaultCNI: true     # 기본 CNI(kindnet) 대신 Calico를 설치합니다
   podSubnet: 10.244.0.0/16    # 흔한 LAN 대역(192.168.x.x)과 겹치지 않게 kind 기본 대역을 씁니다
+# 노드 목록입니다. 세 노드 모두 같은 버전을 쓰도록 이미지를 digest(@sha256)로 고정합니다.
 nodes:
   - role: control-plane
     image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5

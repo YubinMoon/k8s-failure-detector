@@ -1,3 +1,6 @@
+# 모니터링 구성 요소(Agent, Collector, Detection Engine, Dashboard)를 담는 namespace를 만듭니다.
+#   - Namespace: 아래 파일들의 리소스가 들어갈 공간
+# 파일 이름이 00-으로 시작해 `kubectl apply -f deploy/k8s/`에서 가장 먼저 적용됩니다.
 apiVersion: v1
 kind: Namespace
 metadata:

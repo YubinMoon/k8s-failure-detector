@@ -1,4 +1,10 @@
 # Monitoring Agent (docs/components/monitoring-agent.md 7절)
+# 모든 노드에 Agent Pod를 하나씩 띄웁니다.
+#   - ServiceAccount: Agent Pod가 Kubernetes API를 부를 때 쓰는 계정
+#   - ClusterRole: 클러스터 전체의 Pod·Service 목록 조회 권한
+#   - ClusterRoleBinding: 위 계정에 위 권한을 연결
+#   - ConfigMap: Agent 설정(환경 변수)
+#   - DaemonSet: 노드마다 Agent Pod 하나를 실행
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -6,15 +12,23 @@ metadata:
   namespace: monitoring
 ---
 # 자기 노드의 Pod 목록과 다른 노드의 Agent Pod 목록을 읽습니다.
+# 서비스 토폴로지에서 연결 상대 주소에 이름을 붙이려고 모든 Pod와 Service 목록도 읽습니다.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: monitoring-agent
 rules:
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [list]
+  # ""는 Pod·Service가 속한 기본(core) API 그룹입니다.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - services
+    # 목록 조회만 허용합니다.
+    verbs:
+      - list
 ---
+# ServiceAccount monitoring-agent에 ClusterRole monitoring-agent의 권한을 줍니다.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -28,17 +42,22 @@ subjects:
     name: monitoring-agent
     namespace: monitoring
 ---
+# Agent 컨테이너에 환경 변수로 들어가는 설정입니다.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: monitoring-agent-config
   namespace: monitoring
 data:
+  # 수집한 값을 보낼 Collector Service의 주소입니다.
   COLLECTOR_ADDR: metrics-collector.monitoring.svc.cluster.local:9000
+  # 노드 네트워크 합계에서 뺄 인터페이스 이름의 앞부분입니다.
   # Calico의 Pod 인터페이스(cali…)와 터널(tunl0, vxlan…)을 빼야 Pod 트래픽이 노드 값에 이중으로 들어가지 않습니다.
   NODE_IFACE_EXCLUDE: lo,veth,cali,tunl,vxlan
+  # Agent의 gRPC 포트입니다. 아래 containerPort·probe의 포트와 같아야 합니다.
   GRPC_PORT: "9090"
 ---
+# DaemonSet: 노드마다 같은 Pod를 하나씩 실행합니다.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -47,6 +66,7 @@ metadata:
   labels:
     app.kubernetes.io/name: monitoring-agent
 spec:
+  # 이 라벨이 붙은 Pod를 이 DaemonSet이 관리합니다.
   selector:
     matchLabels:
       app.kubernetes.io/name: monitoring-agent
@@ -56,48 +76,98 @@ spec:
         # AGENT_SELECTOR 기본값(app.kubernetes.io/name=monitoring-agent)과 맞춥니다.
         app.kubernetes.io/name: monitoring-agent
     spec:
+      # 위에서 만든 계정의 권한으로 Kubernetes API를 부릅니다.
       serviceAccountName: monitoring-agent
-      # 다른 컨테이너의 프로세스를 보고 /proc/<PID>/net/dev로 Pod 네트워크를 읽기 위해 필요합니다.
+      # 노드의 PID namespace를 함께 씁니다.
+      # 다른 컨테이너의 프로세스를 보고 /proc/<PID>/net/dev로 Pod 네트워크를 읽고,
+      # /proc/<PID>/ns/net으로 Pod 네트워크 namespace에 들어가 소켓 목록을 읽기 위해 필요합니다.
       hostPID: true
       # control-plane에도 Agent를 띄웁니다.
+      # control-plane 노드의 taint(NoSchedule)를 허용하는 설정입니다.
       tolerations:
-        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: agent
           image: failure-detector/agent:kind-dev
+          # 노드에 이미지가 이미 있으면 내려받지 않고 그대로 씁니다.
           imagePullPolicy: IfNotPresent
+          # ConfigMap의 모든 항목을 환경 변수로 넣습니다.
           envFrom:
-            - configMapRef: {name: monitoring-agent-config}
+            - configMapRef:
+                name: monitoring-agent-config
+          # Downward API(fieldRef): Pod마다 다른 값을 Kubernetes가 환경 변수로 넣어 줍니다.
           env:
+            # 이 Pod가 실행 중인 노드 이름(자기 노드의 Pod만 검사)
             - name: NODE_NAME
-              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # 이 Pod의 이름(보고에 넣는 Agent 식별자)
             - name: POD_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # 이 Pod의 namespace(다른 Agent Pod를 찾는 곳)
             - name: POD_NAMESPACE
-              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          # 다른 노드의 Agent가 상태를 확인하러 접속하는 gRPC 포트입니다.
           ports:
-            - {name: grpc, containerPort: 9090}
+            - name: grpc
+              containerPort: 9090
+          # 준비 확인: gRPC Health 확인에 성공해야 Pod가 Ready가 됩니다.
           readinessProbe:
-            grpc: {port: 9090}
+            grpc:
+              port: 9090
             periodSeconds: 5
+          # 생존 확인: 10초 간격으로 연속 3번 실패하면 컨테이너를 다시 시작합니다.
           livenessProbe:
-            grpc: {port: 9090}
+            grpc:
+              port: 9090
             periodSeconds: 10
             failureThreshold: 3
+          # requests는 스케줄러가 노드에 확보하는 양, limits는 상한입니다. 메모리 상한을 넘으면 강제 종료됩니다.
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {memory: 256Mi}
-          # root로 실행하되 privileged는 쓰지 않고 capability를 모두 뺍니다.
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          # root로 실행하되 privileged는 쓰지 않습니다. capability를 모두 뺀 뒤 Pod 소켓 목록을 읽는 데 필요한 두 개만 더합니다.
           securityContext:
+            # 노드의 /proc를 읽기 위해 root(UID 0)로 실행합니다.
             runAsUser: 0
+            # 실행 중에 처음보다 높은 권한을 얻지 못하게 합니다.
             allowPrivilegeEscalation: false
+            # 컨테이너의 루트 파일 시스템에 쓰지 못하게 합니다.
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            # Linux capability: root 권한을 나눈 조각입니다.
+            capabilities:
+              drop:
+                - ALL
+              add:
+                # 다른 네트워크 namespace로 들어가는 setns 호출
+                - SYS_ADMIN
+                # 다른 사용자로 실행되는 Pod 프로세스의 /proc/<PID>/ns/net 열기
+                - SYS_PTRACE
+          # 아래 volumes의 노드 디렉터리를 컨테이너의 /host 아래에 읽기 전용으로 연결합니다.
           volumeMounts:
-            - {name: proc, mountPath: /host/proc, readOnly: true}
-            - {name: cgroup, mountPath: /host/sys/fs/cgroup, readOnly: true}
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: cgroup
+              mountPath: /host/sys/fs/cgroup
+              readOnly: true
+      # hostPath: 노드의 디렉터리를 Pod에서 쓰는 볼륨입니다.
       volumes:
+        # 노드의 CPU·메모리·네트워크와 프로세스 정보
         - name: proc
-          hostPath: {path: /proc}
+          hostPath:
+            path: /proc
+        # 컨테이너별 CPU·메모리 사용량(cgroup)
         - name: cgroup
-          hostPath: {path: /sys/fs/cgroup}
+          hostPath:
+            path: /sys/fs/cgroup

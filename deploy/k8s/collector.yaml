@@ -1,14 +1,23 @@
 # Metrics Collector (docs/components/metrics-collector.md 7절)
+# Agent가 보낸 값을 SQLite에 저장하는 Collector를 하나 띄웁니다.
+#   - ConfigMap: Collector 설정(환경 변수)
+#   - PersistentVolumeClaim: DB 파일을 둘 저장 공간 요청
+#   - Deployment: Collector Pod 하나를 실행
+#   - Service: 다른 구성 요소가 접속하는 고정 주소
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: metrics-collector-config
   namespace: monitoring
 data:
+  # gRPC 수신 포트입니다. 아래 containerPort·probe·Service의 포트와 같아야 합니다.
   GRPC_PORT: "9000"
+  # SQLite DB 파일 경로입니다. /data에는 아래 PVC가 연결됩니다.
   DB_PATH: /data/collector.db
+  # 수집한 데이터를 보존하는 기간입니다.
   RETENTION: 24h
 ---
+# PVC: Pod를 다시 만들어도 DB 파일이 남도록 저장 공간을 요청합니다.
 # 저장소 클래스를 적지 않아 클러스터의 기본 저장소 클래스를 씁니다.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -16,7 +25,9 @@ metadata:
   name: collector-data
   namespace: monitoring
 spec:
-  accessModes: [ReadWriteOnce]
+  # 한 번에 한 노드에서만 읽고 쓰는 볼륨입니다.
+  accessModes:
+    - ReadWriteOnce
   resources:
     requests:
       storage: 2Gi
@@ -29,9 +40,12 @@ metadata:
   labels:
     app.kubernetes.io/name: metrics-collector
 spec:
+  # SQLite를 쓰는 단일 인스턴스입니다.
   replicas: 1
   # 두 Collector가 같은 DB 파일을 동시에 열지 않도록 기존 Pod를 먼저 종료합니다.
-  strategy: {type: Recreate}
+  strategy:
+    type: Recreate
+  # 이 라벨이 붙은 Pod를 이 Deployment가 관리합니다.
   selector:
     matchLabels:
       app.kubernetes.io/name: metrics-collector
@@ -40,54 +54,88 @@ spec:
       labels:
         app.kubernetes.io/name: metrics-collector
     spec:
+      # Kubernetes API를 쓰지 않으므로 ServiceAccount 토큰을 Pod에 넣지 않습니다.
       automountServiceAccountToken: false
+      # Pod 보안 설정: root가 아닌 사용자로 실행합니다.
       securityContext:
+        # root(UID 0)로 실행하게 되면 컨테이너를 시작하지 않습니다.
         runAsNonRoot: true
+        # distroless의 nonroot 사용자·그룹 번호입니다.
         runAsUser: 65532
         runAsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        # 컨테이너 런타임의 기본 seccomp 프로필로, 위험한 시스템 호출을 막습니다.
+        seccompProfile:
+          type: RuntimeDefault
       affinity:
         nodeAffinity:
           # 노드 장애 실험 대상 노드(라벨 failure-detector/node-fault-target)에는 놓지 않습니다.
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - {key: failure-detector/node-fault-target, operator: DoesNotExist}
+                  - key: failure-detector/node-fault-target
+                    operator: DoesNotExist
       containers:
         - name: collector
           image: failure-detector/collector:kind-dev
+          # 노드에 이미지가 이미 있으면 내려받지 않고 그대로 씁니다.
           imagePullPolicy: IfNotPresent
+          # ConfigMap의 모든 항목을 환경 변수로 넣습니다.
           envFrom:
-            - configMapRef: {name: metrics-collector-config}
+            - configMapRef:
+                name: metrics-collector-config
           ports:
-            - {name: grpc, containerPort: 9000}
+            - name: grpc
+              containerPort: 9000
+          # 준비 확인: gRPC Health 확인에 성공해야 Ready가 되고 Service가 요청을 보냅니다.
           readinessProbe:
-            grpc: {port: 9000}
+            grpc:
+              port: 9000
             periodSeconds: 5
+          # 생존 확인: 10초 간격으로 연속 3번 실패하면 컨테이너를 다시 시작합니다.
           livenessProbe:
-            grpc: {port: 9000}
+            grpc:
+              port: 9000
             periodSeconds: 10
             failureThreshold: 3
+          # requests는 스케줄러가 노드에 확보하는 양, limits는 상한입니다. 메모리 상한을 넘으면 강제 종료됩니다.
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {memory: 512Mi}
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          # 컨테이너 보안 설정: 필요 없는 권한을 모두 막습니다.
           securityContext:
+            # 실행 중에 처음보다 높은 권한을 얻지 못하게 합니다.
             allowPrivilegeEscalation: false
+            # 컨테이너의 루트 파일 시스템에 쓰지 못하게 합니다.
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            # Linux capability(root 권한을 나눈 조각)를 모두 뺍니다.
+            capabilities:
+              drop:
+                - ALL
+          # DB 파일을 두는 /data에 볼륨을 연결합니다.
           volumeMounts:
-            - {name: data, mountPath: /data}
+            - name: data
+              mountPath: /data
       volumes:
+        # 위의 PVC를 이 Pod의 볼륨으로 씁니다.
         - name: data
-          persistentVolumeClaim: {claimName: collector-data}
+          persistentVolumeClaim:
+            claimName: collector-data
 ---
+# Service: Agent·Detection Engine·Dashboard가 metrics-collector:9000으로 접속합니다.
 apiVersion: v1
 kind: Service
 metadata:
   name: metrics-collector
   namespace: monitoring
 spec:
+  # 이 라벨이 붙은 Pod로 요청을 보냅니다.
   selector:
     app.kubernetes.io/name: metrics-collector
   ports:
-    - {name: grpc, port: 9000, targetPort: grpc}
+    # port는 Service의 포트, targetPort는 Pod의 포트 이름입니다.
+    - name: grpc
+      port: 9000
+      targetPort: grpc
