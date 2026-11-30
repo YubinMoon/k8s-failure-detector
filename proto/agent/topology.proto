@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package agent;
+
+import "agent/collector.proto";  // Ack, Missing을 그대로 쓴다
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/YubinMoon/k8s-failure-detector/proto/agent";
+
+// Agent → Collector 연결 보고 (서비스 연결 지도용). 실패는 gRPC 상태 코드로 알린다.
+// 기본 보고(Collector 서비스)와 따로 보내며, 같은 package에 Collector 서비스가 있어 이름을 Topology로 둔다.
+service Topology {
+  rpc ReportConnections(ConnectionReport) returns (Ack);  // 주기마다 1번, 실패해도 다시 보내지 않음
+}
+
+// 한 주기에 본 연결 목록. 다시 보내지 않으므로 순번(seq)은 두지 않는다.
+message ConnectionReport {
+  string agent_id = 1;                        // Agent Pod 이름
+  string node = 2;                            // Agent가 실행 중인 노드 이름
+  google.protobuf.Timestamp observed_at = 3;  // 같은 주기 기본 보고의 observed_at과 같은 값 (UTC)
+  repeated Connection connections = 4;        // (연 Pod, 상대 주소)마다 한 줄
+  // 연결을 보지 못한 대상과 사유 (field는 connections). 보지 못한 것을 연결 0개로 보내지 않는다.
+  repeated Missing missing = 5;
+}
+
+// 한 Pod가 상대 주소 하나로 연(나가는) TCP 연결을 묶은 것
+message Connection {
+  string namespace = 1;         // 연결을 연 Pod의 namespace
+  string pod = 2;               // 연결을 연 Pod 이름
+  string service = 3;           // 연결을 연 Pod의 서비스 이름
+  string remote = 4;            // 상대 주소 ip:port (Service ClusterIP일 수 있음)
+  string remote_namespace = 5;  // 상대의 namespace, 이름을 붙이지 못하면 ""
+  string remote_service = 6;    // 상대의 서비스 이름, 이름을 붙이지 못하면 ""
+  uint32 established = 7;       // ESTABLISHED 소켓 수
+  uint32 connecting = 8;        // SYN_SENT 소켓 수 (응답 없는 연결 시도)
+  uint32 retransmitting = 9;    // tcpi_retransmits가 1 이상인 소켓 수
+  // ESTABLISHED 소켓 RTT 중 가장 큰 값(ms).
+  // tcp_info가 있는 ESTABLISHED 소켓이 없으면 비운다(missing 사유 없음).
+  optional double rtt_ms = 10;
+}

@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package detection;
+
+import "detection/collector.proto";  // QueryRequest, MissingRow를 그대로 쓴다
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/YubinMoon/k8s-failure-detector/proto/detection";
+
+// Dashboard → Collector 연결 조회 (서비스 연결 지도용).
+// 기존 Query와 분리해, Detection Engine과 기존 화면이 받는 응답은 바뀌지 않는다.
+service Topology {
+  // 조회 조건은 Query와 같다: observed_at 기준 from 포함, to 제외
+  rpc QueryConnections(QueryRequest) returns (QueryConnectionsResponse);
+}
+
+// 각 목록은 observed_at 오름차순
+message QueryConnectionsResponse {
+  repeated ConnectionReportRow reports = 1;  // connection_reports 표
+  repeated ConnectionRow connections = 2;    // connections 표
+  repeated MissingRow missing = 3;           // connection_missing 표
+}
+
+// 받은 연결 보고 한 건. 연결도 missing도 없는 주기도 남아, 노드의 마지막 보고 시각을 알 수 있다.
+message ConnectionReportRow {
+  google.protobuf.Timestamp observed_at = 1;  // 수집 시각 (UTC)
+  string node = 2;                            // 보고한 Agent의 노드
+  string agent_id = 3;                        // Agent Pod 이름
+}
+
+// 연결 한 줄. 3~12는 agent.Connection과 같은 필드다.
+message ConnectionRow {
+  google.protobuf.Timestamp observed_at = 1;  // 보고의 수집 시각 (UTC)
+  string node = 2;                            // 보고한 Agent의 노드
+  string namespace = 3;                       // 연결을 연 Pod의 namespace
+  string pod = 4;                             // 연결을 연 Pod 이름
+  string service = 5;                         // 연결을 연 Pod의 서비스 이름
+  string remote = 6;                          // 상대 주소 ip:port (Service ClusterIP일 수 있음)
+  string remote_namespace = 7;                // 상대의 namespace, 이름을 붙이지 못하면 ""
+  string remote_service = 8;                  // 상대의 서비스 이름, 이름을 붙이지 못하면 ""
+  uint32 established = 9;                     // ESTABLISHED 소켓 수
+  uint32 connecting = 10;                     // SYN_SENT 소켓 수 (응답 없는 연결 시도)
+  uint32 retransmitting = 11;                 // tcpi_retransmits가 1 이상인 소켓 수
+  optional double rtt_ms = 12;                // ESTABLISHED 소켓 RTT 중 가장 큰 값(ms), 값이 없으면 비움
+}
