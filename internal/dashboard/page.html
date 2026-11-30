@@ -336,7 +336,7 @@ svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:vi
       <div class="sec-h">최근 복구</div>
       <div>
         {{- range .Closed}}
-        <details class="res s-{{.Class}}" data-aff="{{.Aff}}">
+        <details class="res s-{{.Class}}" data-keep-open="{{.ID}}" data-aff="{{.Aff}}">
           <summary data-tip="{{.Tip}}"><svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 L7.5 6 L4 9.5"></path></svg>{{template "icon" .Icon}}<span class="r-t">{{.Title}}</span><span class="r-tm">{{.Started}} → {{.Recovered}}</span></summary>
           <div class="r-b">
             <div class="ctime">발생 {{.Started}} → 탐지 <span class="d">{{.DetectDelay}}</span> → 복구 {{.Recovered}}</div>
@@ -370,17 +370,24 @@ svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:vi
   var hot = "", over = "", hlSvc = [], hlAff = null, cur = -1;
 
   // 자동 갱신은 페이지 전체를 다시 받으므로(<meta http-equiv="refresh">) 장애 목록처럼 안쪽에서 스크롤하는 영역(data-keep-scroll)은
-  // 위치가 처음으로 돌아간다. 떠나기 직전(pagehide)에 위치를 sessionStorage(이 탭에만 남는 저장소)에 적어 두고,
-  // 같은 주소가 다시 열리면 되살린다. 페이지 스크롤도 함께 적는다(브라우저가 되살리지 않는 경우를 위해).
+  // 위치가 처음으로 돌아가고, 펼친 최근 복구 장애(<details data-keep-open="장애 ID">)는 다시 접힌다. 떠나기 직전(pagehide)에
+  // 위치와 펼친 장애 ID를 sessionStorage(이 탭에만 남는 저장소)에 적어 두고, 같은 주소가 다시 열리면 되살린다.
+  // 페이지 스크롤도 함께 적는다(브라우저가 되살리지 않는 경우를 위해).
   var viewKey = "view:" + location.pathname + location.search;
   window.addEventListener("pagehide", function () {
-    var s = {x: window.scrollX, y: window.scrollY, panels: {}};
+    var s = {x: window.scrollX, y: window.scrollY, panels: {}, open: []};
+    document.querySelectorAll("details[data-keep-open][open]").forEach(function (d) { s.open.push(d.getAttribute("data-keep-open")); });
     document.querySelectorAll("[data-keep-scroll]").forEach(function (p) { s.panels[p.getAttribute("data-keep-scroll")] = [p.scrollLeft, p.scrollTop]; });
     try { sessionStorage.setItem(viewKey, JSON.stringify(s)); } catch (e) { /* 저장소를 쓸 수 없으면 되살리지 않는다 */ }
   });
   try {
     var saved = JSON.parse(sessionStorage.getItem(viewKey) || "null");
     if (saved) {
+      // 펼쳐야 목록 높이가 갱신 전과 같아지므로 스크롤 위치보다 먼저 되살린다. 순서가 아니라 장애 ID로 찾으므로
+      // 새 복구 장애가 위에 끼어도 같은 장애가 펼쳐진다. 목록에서 빠진 ID는 무시한다.
+      document.querySelectorAll("details[data-keep-open]").forEach(function (d) {
+        if ((saved.open || []).indexOf(d.getAttribute("data-keep-open")) >= 0) d.open = true;
+      });
       document.querySelectorAll("[data-keep-scroll]").forEach(function (p) {
         var v = saved.panels && saved.panels[p.getAttribute("data-keep-scroll")];
         if (v) { p.scrollLeft = v[0]; p.scrollTop = v[1]; }

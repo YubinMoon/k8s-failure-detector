@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/YubinMoon/k8s-failure-detector/internal/config"
+	detpb "github.com/YubinMoon/k8s-failure-detector/proto/detection"
 )
 
 // testServer는 at(60)을 현재 시각으로 쓰는 처리기를 만든다(자동 갱신 5초, 제한 시간 2초).
@@ -74,6 +75,31 @@ func TestPageRequest(t *testing.T) {
 	// 1분 범위는 한 번에 조회한다.
 	if len(col.reqs) != 1 || !col.reqs[0].GetFrom().AsTime().Equal(at(0)) || !col.reqs[0].GetTo().AsTime().Equal(at(60)) {
 		t.Errorf("Collector 조회 = %v", col.reqs)
+	}
+}
+
+// 자동 갱신은 페이지 전체를 다시 받으므로, 펼친 최근 복구 장애를 되살리려면 카드마다 갱신 뒤에도 같은 장애 ID가 있고
+// 스크립트가 그 ID를 기억했다가 다시 펼쳐야 한다. 스크립트의 실제 동작은 브라우저에서 확인한다.
+func TestPageRequestKeepOpen(t *testing.T) {
+	st := testState()
+	st.Incidents = []*detpb.Incident{
+		firing(9, detpb.Severity_SEVERITY_CRITICAL, "node:node-b", 20, 45),
+		{Id: 7, State: detpb.IncidentState_INCIDENT_STATE_RESOLVED, Severity: detpb.Severity_SEVERITY_WARNING, Title: "front 응답 지연",
+			StartedAt: tsAt(0), DetectedAt: tsAt(10), RecoveredAt: tsAt(40)},
+	}
+	_, body, _ := get(t, testServer(&fakeCollector{}, &fakeDetector{state: st}), http.MethodGet, "/")
+	contains(t, body,
+		`<details class="res s-warn" data-keep-open="7"`,
+		`querySelectorAll("details[data-keep-open][open]")`, // 떠나기 직전: 펼친 장애 ID를 적는다
+		`d.open = true`) // 다시 열 때: 같은 ID를 펼친다
+	// 진행 중 카드는 늘 펼쳐져 있으므로 기억할 것이 없다.
+	if n := strings.Count(body, `data-keep-open="`); n != 1 {
+		t.Errorf("data-keep-open 속성 %d개, 기대 1개", n)
+	}
+	// 펼친 뒤에야 목록 높이가 정해지므로, 펼침을 스크롤 위치보다 먼저 되살린다.
+	open, scroll := strings.Index(body, "d.open = true"), strings.Index(body, "p.scrollTop = v[1]")
+	if open < 0 || scroll < 0 || open > scroll {
+		t.Errorf("펼침(%d)을 스크롤 위치(%d)보다 먼저 되살려야 한다", open, scroll)
 	}
 }
 
