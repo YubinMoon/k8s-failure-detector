@@ -65,3 +65,85 @@ Web UI 대시보드 (서비스 상태 · 리소스/통신 차트 · 장애 패�
 - 주요 리소스·통신 지표의 최근 추이(핵심 시계열)를 보여 줍니다.
 - 현재 및 최근 장애 목록과 발생/복구 시각, 심각도, 판정 근거를 표시합니다.
 - 자동으로 갱신되며, 상태 색상을 일관되게 쓰고, 스크롤 없이 한 화면에서 핵심 정보를 확인할 수 있게 구성합니다.
+
+## 실행 방법
+
+### 준비
+
+- Kubernetes 클러스터: 노드가 cgroup v2와 containerd를 쓰는 클러스터에서 확인했습니다. 로컬에서는 kind로 만들 수 있습니다.
+- 도구: Docker, kubectl. 직접 빌드하거나 단위 테스트를 돌리려면 Go 1.27 이상이 필요합니다.
+
+### 1. 이미지 빌드
+
+`Dockerfile` 하나에서 `--target`으로 구성 요소를 고릅니다. 매니페스트(`deploy/k8s/`)는 아래 이름과 태그를 씁니다.
+
+```sh
+for c in agent collector detector dashboard; do
+  docker build --target "$c" -t "failure-detector/$c:kind-dev" .
+done
+```
+
+이미지를 레지스트리에 올리지 않으므로 클러스터 노드에 직접 넣습니다.
+
+- kind: `kind load docker-image --name failure-detector failure-detector/agent:kind-dev failure-detector/collector:kind-dev failure-detector/detector:kind-dev failure-detector/dashboard:kind-dev`
+- 그 밖의 클러스터: `docker save`로 만든 파일을 각 노드에 복사해 `sudo ctr -n k8s.io images import <파일>`로 넣습니다.
+
+### 2. 클러스터 만들기 (kind)
+
+```sh
+kind create cluster --config deploy/kind/cluster.yaml
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/calico.yaml
+kubectl wait -n kube-system --for=condition=ready pod -l k8s-app=calico-node --timeout=5m
+```
+
+학교 클라우드(DKU Cloud, Apache CloudStack)에서 클러스터를 만든 방법과 kind와 달라지는 설정은 [학교 클라우드 테스트 계획](docs/tests/cloudstack-test.md)에 정리했습니다.
+
+### 3. 대상 앱 배포 (Online Boutique)
+
+공식 매니페스트를 수정하지 않고 그대로 씁니다.
+
+```sh
+kubectl create namespace boutique
+kubectl apply -n boutique -f https://raw.githubusercontent.com/GoogleCloudPlatform/microservices-demo/v0.10.7/release/kubernetes-manifests.yaml
+kubectl wait -n boutique --for=condition=available deploy --all --timeout=10m
+```
+
+### 4. 모니터링 배포
+
+```sh
+# 노드 장애 실험에 쓸 노드가 있으면 먼저 라벨을 붙입니다.
+# Collector·Detection Engine·Dashboard가 그 노드에 놓이지 않습니다.
+kubectl label node <노드 이름> failure-detector/node-fault-target=true
+
+kubectl apply -f deploy/k8s/
+kubectl rollout status -n monitoring ds/monitoring-agent
+kubectl rollout status -n monitoring deploy/metrics-collector
+kubectl rollout status -n monitoring deploy/detection-engine
+kubectl rollout status -n monitoring deploy/dashboard
+```
+
+- **Agent**: DaemonSet으로 control-plane을 포함한 모든 노드에 하나씩 뜹니다.
+- **Collector 저장소**: PVC `collector-data`(2Gi)를 씁니다. 기본 저장소 클래스가 없는 클러스터는 `local` PV를 먼저 만듭니다([Metrics Collector 문서](docs/components/metrics-collector.md) 7절).
+- **설정**: 판정 기준값, 연속 횟수, 주기 같은 설정은 `deploy/k8s/`의 ConfigMap에서 바꿉니다. 항목은 구성 요소별 문서의 7절에 있습니다.
+
+### 5. 화면 열기
+
+```sh
+kubectl port-forward -n monitoring svc/dashboard 8080:8080
+```
+
+브라우저에서 `http://127.0.0.1:8080/`을 엽니다. 1440×900 이상의 화면에서 스크롤 없이 보이도록 만들었습니다.
+
+### 단위 테스트
+
+```sh
+go test ./...
+```
+
+### 저장소 구성
+
+- **`cmd/`**: 네 구성 요소의 진입점(`agent`, `collector`, `detector`, `dashboard`)
+- **`internal/`**: 수집, 저장, 판정, 화면 로직
+- **`proto/`**: 구성 요소 사이 gRPC 메시지 정의
+- **`deploy/`**: Kubernetes 매니페스트(`k8s/`)와 kind 클러스터 설정(`kind/`)
+- **`docs/`**: 구성 요소별 설계와 테스트 문서
