@@ -25,7 +25,7 @@
 **kind에서 확인하는 것**
 
 - **배포**: 이미지와 매니페스트만으로 네 구성 요소가 뜨고, Agent가 control-plane을 포함한 모든 노드에 하나씩 뜹니다.
-- **수집**: Agent가 Online Boutique Pod의 CPU·메모리(cgroup), Pod 네트워크, 헬스체크, 노드 사이 측정을 빠짐없이 보고합니다.
+- **수집**: Agent가 Online Boutique Pod의 CPU·메모리(cgroup), Pod 네트워크, 헬스체크, 노드 사이 측정을 빠짐없이 보냅니다.
 - **판정과 화면**: 정상 상태에서 모든 서비스와 노드가 UP이고, Dashboard 한 화면에 요약·상태·그래프·장애가 보입니다.
 - **관측 실패 구분**: Collector, Detection Engine, Agent가 멈췄을 때 이를 대상 서비스 장애로 표시하지 않습니다.
 - **장애 실험 절차**: CPU 부하, Pod 중지, 네트워크 지연, 연결 차단 실험의 주입·해제 명령, 기대한 탐지 결과, 시각 기록 방법이 실제로 통하는지 확인합니다.
@@ -258,7 +258,7 @@ grpcurl -plaintext -emit-defaults -import-path proto -proto detection/collector.
   -d "{\"from\":\"$FROM\"}" 127.0.0.1:9000 detection.Collector/Query > "$OUT/query-30s.json"
 Q="$OUT/query-30s.json"
 
-# 노드 보고
+# 노드 수집 데이터
 jq '.reports | group_by(.node) | map({node: .[0].node, count: length, cpu: .[-1].cpuPercent, mem: .[-1].memoryPercent})' "$Q"
 # 노드 인터페이스
 jq '[.interfaces[].iface] | unique' "$Q"
@@ -278,7 +278,7 @@ jq '.heartbeats | group_by(.node) | map(.[-1] | {node, seq, sendFailures, droppe
 
 **통과 기준**
 
-- **노드 보고**: 노드 3개 모두 30초에 5~6건씩 있고 CPU·메모리 값이 채워져 있습니다.
+- **노드 수집 데이터**: 노드 3개 모두 30초에 5~6건씩 있고 CPU·메모리 값이 채워져 있습니다.
 - **노드 인터페이스**: `eth0`처럼 노드의 실제 인터페이스만 남고 `lo`, `cali…`, `tunl0`은 없습니다.
 - **컨테이너**: Online Boutique Pod 12개 모두 CPU·메모리·CPU limit 값이 있습니다.
 - **Pod 네트워크**: 12개 모두 `ready`가 true이고 `rxBps`·`txBps` 값이 있습니다. 비어 있으면 누락 사유의 `MISSING_SOURCE_POD_NETNS`를 보고 Agent 권한(`hostPID`, capability)을 확인합니다.
@@ -409,8 +409,8 @@ kubectl scale -n monitoring deploy/metrics-collector --replicas=1
 
 **복구 뒤**
 
-- **재전송**: Agent가 쌓아 둔 보고를 다시 보내 큐가 비고, Heartbeat의 `sendFailures`는 늘었지만 `droppedReports`는 0입니다.
-- **화면**: `observation.ok`가 true로 돌아오고 알림이 사라집니다. 중단 구간 그래프가 늦게 도착한 보고로 채워집니다.
+- **재전송**: Agent가 쌓아 둔 수집 데이터를 다시 보내 큐가 비고, Heartbeat의 `sendFailures`는 늘었지만 `droppedReports`는 0입니다.
+- **화면**: `observation.ok`가 true로 돌아오고 알림이 사라집니다. 중단 구간 그래프가 늦게 도착한 데이터로 채워집니다.
 - **오판 없음**: 중단부터 복구까지 새 장애가 열리지 않습니다.
 
 ### 9.2 Detection Engine 중단

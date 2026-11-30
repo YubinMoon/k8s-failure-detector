@@ -27,7 +27,7 @@
 이 계획은 kind 테스트의 통과 기준(3절)을 모두 만족한 상태에서 시작합니다. 아래는 여기서 다시 확인만 하고 깊게 다루지 않습니다.
 
 - **배포 파일**: Dockerfile과 `deploy/k8s/` 매니페스트만으로 네 구성 요소가 뜹니다.
-- **수집·판정·화면 흐름**: Agent 보고가 Collector에 쌓이고, Detection Engine이 판정하고, Dashboard 한 화면에 보입니다.
+- **수집·판정·화면 흐름**: Agent 수집 데이터가 Collector에 쌓이고, Detection Engine이 판정하고, Dashboard 한 화면에 보입니다.
 - **관측 실패 구분**: Collector, Detection Engine, Agent가 멈췄을 때 대상 서비스 장애로 표시하지 않습니다.
 - **장애 실험 절차**: 노드 장애를 뺀 네 실험의 주입·해제 명령과 시각 기록 방법이 통합니다.
 
@@ -504,7 +504,7 @@ nssh "${PORT[$COLLECTOR_NODE]}" sudo install -d -o 65532 -g 65532 -m 700 /var/li
 **cgroup과 Agent 권한**
 
 - **cgroup**: 5절에서 `cgroup2fs`인지 봅니다. 경로(`kubepods.slice/…`)는 Agent가 탐색하므로 설정이 필요 없고, kind 7.2절의 누락 사유에 `MISSING_REASON_CGROUP_NOT_FOUND`가 없는지로 확인합니다. 문제가 나오면 그때 Agent를 고칩니다.
-- **Agent 권한**: `deploy/k8s/agent.yaml`의 `hostPID`와 capability를 그대로 씁니다. 매니페스트는 capability를 모두 뺀 뒤 [서비스 토폴로지](../components/bonus-topology.md)의 소켓 읽기에 필요한 `SYS_ADMIN`, `SYS_PTRACE`만 더합니다. CKS 노드는 CloudStack SystemVM 템플릿(Debian 계열)으로 만들어져 kind 노드와 보안 설정(AppArmor 등)이 다를 수 있습니다. 누락 사유에 `MISSING_SOURCE_POD_NETNS`나 `MISSING_REASON_READ_ERROR`가 나오면(연결 보고의 `connections` 사유 포함) Agent 로그(`pod sockets read failed` 포함)와 함께 기록하고 필요한 capability만 더합니다.
+- **Agent 권한**: `deploy/k8s/agent.yaml`의 `hostPID`와 capability를 그대로 씁니다. 매니페스트는 capability를 모두 뺀 뒤 [서비스 토폴로지](../components/bonus-topology.md)의 소켓 읽기에 필요한 `SYS_ADMIN`, `SYS_PTRACE`만 더합니다. CKS 노드는 CloudStack SystemVM 템플릿(Debian 계열)으로 만들어져 kind 노드와 보안 설정(AppArmor 등)이 다를 수 있습니다. 누락 사유에 `MISSING_SOURCE_POD_NETNS`나 `MISSING_REASON_READ_ERROR`가 나오면(연결 데이터의 `connections` 사유 포함) Agent 로그(`pod sockets read failed` 포함)와 함께 기록하고 필요한 capability만 더합니다.
 
 **control-plane toleration**
 
@@ -556,7 +556,7 @@ kubectl get pods -A -o wide > "$OUT/placement.txt"
 kind 문서 [7절](kind-test.md#7-배포-확인)의 port-forward를 열고 7.1~7.5를 그대로 하되, 숫자를 이 클러스터에 맞춥니다.
 
 - **Pod 배치(7.1)**: Agent가 노드 4개(control-plane 포함)에 하나씩 뜹니다. Online Boutique Pod 12개는 worker 3개에 나뉩니다.
-- **Collector에 쌓인 값(7.2)**: 노드 보고와 Heartbeat가 4개 노드 모두 있고, 노드 사이 경로는 12개(노드 4개 × 다른 노드 3개)입니다.
+- **Collector에 쌓인 값(7.2)**: 노드 수집 데이터와 Heartbeat가 4개 노드 모두 있고, 노드 사이 경로는 12개(노드 4개 × 다른 노드 3개)입니다.
 - **판정(7.3)과 화면(7.4)**: 노드 4개, 서비스 12개가 모두 UP입니다. 노드 카드 4개가 스크롤 없이 보이는지 1920×1080 창에서 다시 봅니다.
 - **응답 시간(7.4)**: port-forward가 VPN과 API 서버를 거치므로 `curl`로 잰 시간이 kind보다 길 수 있습니다. Dashboard의 `QUERY_TIMEOUT`(2s)은 클러스터 안의 조회에만 걸리므로 화면 응답 시간과 따로 기록합니다.
 - **기록 유지(7.5)**: `local` 볼륨을 쓰면 Collector가 `$COLLECTOR_NODE`에 다시 떠 기록이 남아야 합니다.
@@ -799,13 +799,13 @@ nssh "$TP" 'sudo systemd-run --on-active=90 /usr/sbin/tc qdisc del dev eth0 root
 ```
 
 - **해제 시각**: 주입 시각 + 90초로 적습니다. `tc` 경로와 인터페이스 이름은 5절의 점검 결과로 바꿉니다.
-- **기대 결과**: VM 강제 정지와 같이 UNREACHABLE과 영향 서비스 SUSPECTED입니다. 해제 뒤 Heartbeat가 다시 오면 5초 안에 닫히고, Agent가 다시 시작하지 않았으므로 복구 근거에 Agent 재시작이 없습니다. Agent가 큐에 보관한 보고가 다시 와 그래프의 빈 구간이 채워집니다.
+- **기대 결과**: VM 강제 정지와 같이 UNREACHABLE과 영향 서비스 SUSPECTED입니다. 해제 뒤 Heartbeat가 다시 오면 5초 안에 닫히고, Agent가 다시 시작하지 않았으므로 복구 근거에 Agent 재시작이 없습니다. Agent가 큐에 보관한 수집 데이터가 다시 와 그래프의 빈 구간이 채워집니다.
 - **안전 확인**: 90초가 지나도 SSH가 되지 않으면 해제 예약이 실패한 것이므로 웹 UI에서 VM을 재부팅합니다. `tc` 설정은 재부팅하면 사라집니다.
 
 **축출 확인: Pod 축출과 겹치는 경우(선택, 한계 확인)**
 
 - **방법**: VM 강제 정지와 같이 VM을 멈추고 7분 뒤 시작합니다. 축출된 Pod가 다른 worker로 옮겨 가 이후 배치가 바뀌므로 모든 실험의 마지막에 합니다.
-- **볼 것**: 축출 시각, 다른 worker에서 새 Pod가 Ready가 된 시각, 그동안의 서비스 상태입니다. Detection Engine은 대상 노드에서 마지막으로 보고된 Pod를 관측 불가 인스턴스로 기억하므로, 새 Pod가 정상이어도 노드가 돌아올 때까지 서비스가 WARN으로 남을 수 있습니다. 실제 동작을 기록해 한계 분석에 씁니다.
+- **볼 것**: 축출 시각, 다른 worker에서 새 Pod가 Ready가 된 시각, 그동안의 서비스 상태입니다. Detection Engine은 대상 노드의 마지막 수집 데이터에 있던 Pod를 관측 불가 인스턴스로 기억하므로, 새 Pod가 정상이어도 노드가 돌아올 때까지 서비스가 WARN으로 남을 수 있습니다. 실제 동작을 기록해 한계 분석에 씁니다.
 - **자원(확인 필요)**: 남은 worker 2개에 Online Boutique Pod가 모두 들어가는지 `kubectl describe node`의 Allocated resources로 미리 봅니다. 들어가지 못해 Pending으로 남는 Pod도 기록합니다.
 
 ## 10. 기록 방법
