@@ -253,6 +253,7 @@ svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:vi
   <div class="cell ctl">
     <nav class="seg" aria-label="그래프 시간 범위">{{range .Ranges}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
     <a class="rl" href="{{.RefreshLink.URL}}">{{.RefreshLink.Label}}</a>
+    <a class="rl" href="/topology">서비스 토폴로지</a>
   </div>
 </header>
 {{- if .Alerts}}
@@ -317,7 +318,7 @@ svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:vi
       </div>
       <div class="xax tlax" aria-hidden="true">{{range .TimeTicks}}<span style="left:{{printf "%.2f" .Pos}}%">{{.Label}}</span>{{end}}<span class="now">지금</span></div>
     </div>
-    <div class="inc-body">
+    <div class="inc-body" data-keep-scroll="incidents">
       <div class="sec-h">진행 중</div>
       {{- range .Open}}
       <article class="card s-{{.Class}}" tabindex="0" data-aff="{{.Aff}}">
@@ -367,6 +368,26 @@ svg.ch{grid-column:2;grid-row:2;width:100%;height:100%;display:block;overflow:vi
   var t0 = main ? Number(main.getAttribute("data-t0")) : 0;   // 첫 구간 시작(Unix 밀리초)
   var step = main ? Number(main.getAttribute("data-step")) : 0; // 구간 길이(밀리초)
   var hot = "", over = "", hlSvc = [], hlAff = null, cur = -1;
+
+  // 자동 갱신은 페이지 전체를 다시 받으므로(<meta http-equiv="refresh">) 장애 목록처럼 안쪽에서 스크롤하는 영역(data-keep-scroll)은
+  // 위치가 처음으로 돌아간다. 떠나기 직전(pagehide)에 위치를 sessionStorage(이 탭에만 남는 저장소)에 적어 두고,
+  // 같은 주소가 다시 열리면 되살린다. 페이지 스크롤도 함께 적는다(브라우저가 되살리지 않는 경우를 위해).
+  var viewKey = "view:" + location.pathname + location.search;
+  window.addEventListener("pagehide", function () {
+    var s = {x: window.scrollX, y: window.scrollY, panels: {}};
+    document.querySelectorAll("[data-keep-scroll]").forEach(function (p) { s.panels[p.getAttribute("data-keep-scroll")] = [p.scrollLeft, p.scrollTop]; });
+    try { sessionStorage.setItem(viewKey, JSON.stringify(s)); } catch (e) { /* 저장소를 쓸 수 없으면 되살리지 않는다 */ }
+  });
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(viewKey) || "null");
+    if (saved) {
+      document.querySelectorAll("[data-keep-scroll]").forEach(function (p) {
+        var v = saved.panels && saved.panels[p.getAttribute("data-keep-scroll")];
+        if (v) { p.scrollLeft = v[0]; p.scrollTop = v[1]; }
+      });
+      window.scrollTo(saved.x || 0, saved.y || 0);
+    }
+  } catch (e) { /* 저장한 값이 깨졌으면 되살리지 않는다 */ }
 
   // 선마다 구간별 값과 헬스체크 실패 결과를 한 번만 읽어 둔다. 값이 없는 구간은 빈 글자다.
   var lines = document.querySelectorAll("svg.ch g.ln");

@@ -14,8 +14,20 @@ import (
 
 // testServer는 at(60)을 현재 시각으로 쓰는 처리기를 만든다(자동 갱신 5초, 제한 시간 2초).
 func testServer(col *fakeCollector, det *fakeDetector) *Server {
-	cfg := config.DashboardConfig{RefreshInterval: 5 * time.Second, QueryTimeout: 2 * time.Second, StateStaleAfter: 15 * time.Second}
-	return NewServer(cfg, col, det, func() time.Time { return at(60) })
+	return newTestServer(col, &fakeTopology{}, det)
+}
+
+// topoServer는 서비스 토폴로지 시험용 처리기다. 기본 namespace는 shop이다.
+func topoServer(topo *fakeTopology, det *fakeDetector) *Server {
+	return newTestServer(&fakeCollector{}, topo, det)
+}
+
+func newTestServer(col *fakeCollector, topo *fakeTopology, det *fakeDetector) *Server {
+	cfg := config.DashboardConfig{
+		RefreshInterval: 5 * time.Second, QueryTimeout: 2 * time.Second, StateStaleAfter: 15 * time.Second,
+		EdgeRTTMs: 100, EdgeConsecutive: 3, EdgeStaleAfter: 20 * time.Second, TopologyNamespace: "shop",
+	}
+	return NewServer(cfg, col, topo, det, func() time.Time { return at(60) })
 }
 
 // get은 처리기에 요청을 보내고 상태 코드와 본문을 돌려준다.
@@ -56,7 +68,9 @@ func TestPageRequest(t *testing.T) {
 		`<meta http-equiv="refresh" content="5">`,
 		`href="/?range=1m" class="active"`, "자동 갱신 끄기", "주의",
 		"cart", "WARN", "8.0 ms", "90%", "node-b", "UNREACHABLE", "HB 30초",
-		"응답 지연", "메모리", "<polyline", `data-svc="shop/cart"`, `data-tip="cart · WARN`)
+		"응답 지연", "메모리", "<polyline", `data-svc="shop/cart"`, `data-tip="cart · WARN`,
+		`href="/topology"`, "서비스 토폴로지", // 위쪽의 서비스 토폴로지 링크
+		`class="inc-body" data-keep-scroll="incidents"`) // 자동 갱신 뒤에도 장애 목록 스크롤 위치를 되살린다
 	// 1분 범위는 한 번에 조회한다.
 	if len(col.reqs) != 1 || !col.reqs[0].GetFrom().AsTime().Equal(at(0)) || !col.reqs[0].GetTo().AsTime().Equal(at(60)) {
 		t.Errorf("Collector 조회 = %v", col.reqs)
@@ -136,4 +150,96 @@ func TestRoutes(t *testing.T) {
 	if code, _, _ := get(t, s, http.MethodPost, "/"); code != http.StatusMethodNotAllowed {
 		t.Errorf("POST / = %d, 기대 405", code)
 	}
+	if code, _, _ := get(t, s, http.MethodPost, "/topology"); code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /topology = %d, 기대 405", code)
+	}
+}
+
+// 서비스 토폴로지: 기본 범위 5분을 한 번에 조회하고, 기본 namespace(shop)에서 나가는 선만 그린다.
+func TestTopologyRequest(t *testing.T) {
+	topo := &fakeTopology{resp: topoRows()}
+	s := topoServer(topo, &fakeDetector{state: topoState()})
+	code, body, header := get(t, s, http.MethodGet, "/topology")
+	if code != http.StatusOK || !strings.HasPrefix(header.Get("Content-Type"), "text/html") {
+		t.Fatalf("응답 = %d %s", code, header.Get("Content-Type"))
+	}
+	contains(t, body,
+		`<meta http-equiv="refresh" content="5">`,
+		`href="/topology?ns=shop&amp;range=5m" class="active"`, // 범위 버튼(5분)과 namespace 칩(shop)
+		// 선: 상태 색(클래스), 굵기 단계, 화살표, 라벨
+		`class="edge e-ok w1" data-from="shop/front" data-to="shop/cart"`,
+		`class="edge e-slow w3" data-from="shop/cart" data-to="shop/redis"`,
+		`marker-end="url(#arr-slow)"`, "5.0 ms", "150 ms",
+		// 칸: 상태 색, 점선(연결 없음), 빗금(수집 실패), 감시 대상 아님, 외부 주소
+		`class="box s-warn" transform`, "수집 실패 Pod 1개", `class="box s-up dashed"`, "연결 없음",
+		`class="box s-up hatch"`, "수집 실패", `class="box s-none"`, "감시 대상 아님", `class="box s-ext"`, "10.1.1.1:443", "외부 주소",
+		// 범례: 세 출처
+		"메타데이터", "실제 연결 관측", "Active Probe", `href="/"`,
+		// 제목과, 자동 갱신 뒤에도 지도 패널 스크롤 위치를 되살리는 표시
+		"<title>서비스 토폴로지", `class="scroll" data-keep-scroll="map"`)
+	if strings.Contains(body, "연결 지도") {
+		t.Error("옛 이름(연결 지도)이 남아 있다")
+	}
+	if strings.Contains(body, `data-from="ops/mon"`) {
+		t.Error("기본 namespace 밖에서 나가는 선을 그렸다")
+	}
+	if len(topo.reqs) != 1 || !topo.reqs[0].GetFrom().AsTime().Equal(at(60).Add(-5*time.Minute)) || !topo.reqs[0].GetTo().AsTime().Equal(at(60)) {
+		t.Errorf("연결 조회 = %v", topo.reqs)
+	}
+}
+
+func TestTopologyRequestOptions(t *testing.T) {
+	topo := &fakeTopology{resp: topoRows()}
+	s := topoServer(topo, &fakeDetector{state: topoState()})
+	// ns=(빈 값)은 전체다. 주소에 ns가 없을 때(기본 namespace)와 구분한다.
+	_, body, _ := get(t, s, http.MethodGet, "/topology?ns=")
+	contains(t, body, `data-from="ops/mon"`, `href="/topology?ns=&amp;range=5m" class="active"`)
+
+	_, body, _ = get(t, s, http.MethodGet, "/topology?ns=ops&range=1m&refresh=off")
+	if strings.Contains(body, "http-equiv") {
+		t.Error("refresh=off인데 자동 갱신 태그가 있다")
+	}
+	contains(t, body, `data-from="ops/mon"`, "자동 갱신 켜기", `href="/topology?ns=ops&amp;range=1m&amp;refresh=off" class="active"`)
+	if strings.Contains(body, `data-from="shop/front"`) {
+		t.Error("ops에서 나가지 않는 선을 그렸다")
+	}
+	if from := topo.reqs[len(topo.reqs)-1].GetFrom().AsTime(); !from.Equal(at(0)) {
+		t.Errorf("1분 범위 조회 시작 = %v, 기대 %v", from, at(0))
+	}
+}
+
+func TestTopologyRequestFailures(t *testing.T) {
+	// Collector 조회 실패: 선 없이 모든 칸을 수집 실패로 그리고 알린다.
+	s := topoServer(&fakeTopology{err: errors.New("unavailable")}, &fakeDetector{state: topoState()})
+	code, body, _ := get(t, s, http.MethodGet, "/topology")
+	if code != http.StatusOK {
+		t.Fatalf("응답 = %d", code)
+	}
+	contains(t, body, "연결 정보를 가져오지 못함: query connections: unavailable", `class="box s-up hatch"`, `class="box s-warn hatch"`)
+	if strings.Contains(body, "data-from=") { // 범례의 선 견본에는 data-from이 없다
+		t.Error("연결 조회에 실패했는데 선을 그렸다")
+	}
+
+	// Detection Engine 조회 실패(받은 적 없음): 연결로만 칸을 만들고 상태 색을 칠하지 않는다.
+	s = topoServer(&fakeTopology{resp: topoRows()}, &fakeDetector{err: errors.New("connection refused")})
+	_, body, _ = get(t, s, http.MethodGet, "/topology")
+	contains(t, body, "판정 정보를 가져오지 못함: get state: connection refused", "판정 정보 없음", `data-from="shop/front"`)
+
+	// 둘 다 실패하면 안내만 보여 준다.
+	s = topoServer(&fakeTopology{err: errors.New("unavailable")}, &fakeDetector{err: errors.New("down")})
+	code, body, _ = get(t, s, http.MethodGet, "/topology")
+	if code != http.StatusOK || !strings.Contains(body, "표시할 서비스가 없습니다") {
+		t.Errorf("응답 = %d, 안내 없음", code)
+	}
+}
+
+// 이름에 든 HTML 특수문자는 글자로 바꿔 적는다(html/template).
+func TestTopologyEscapesText(t *testing.T) {
+	rows := topoRows()
+	rows.Connections[0].Service = "<script>alert(1)</script>"
+	_, body, _ := get(t, topoServer(&fakeTopology{resp: rows}, &fakeDetector{state: topoState()}), http.MethodGet, "/topology")
+	if strings.Contains(body, "<script>alert(1)") {
+		t.Error("특수문자를 바꾸지 않았다")
+	}
+	contains(t, body, "&lt;script&gt;alert(1)")
 }

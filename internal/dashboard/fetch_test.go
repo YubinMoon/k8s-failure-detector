@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,20 @@ func (f *fakeCollector) Query(ctx context.Context, req *detpb.QueryRequest, _ ..
 		return f.resp, nil
 	}
 	return &detpb.QueryResponse{Reports: []*detpb.ReportRow{{Node: fmt.Sprint(len(f.reqs))}}}, nil
+}
+
+// fakeTopology는 호출을 기록하고 정해 둔 연결 조회 결과나 오류를 돌려주는 Collector 클라이언트(detection.Topology)다.
+type fakeTopology struct {
+	reqs     []*detpb.QueryRequest
+	deadline time.Time
+	resp     *detpb.QueryConnectionsResponse
+	err      error
+}
+
+func (f *fakeTopology) QueryConnections(ctx context.Context, req *detpb.QueryRequest, _ ...grpc.CallOption) (*detpb.QueryConnectionsResponse, error) {
+	f.reqs = append(f.reqs, req)
+	f.deadline, _ = ctx.Deadline()
+	return f.resp, f.err
 }
 
 // fakeDetector는 정해 둔 결과나 오류를 돌려주는 Detection Engine 클라이언트다.
@@ -119,5 +134,24 @@ func TestFetchState(t *testing.T) {
 	d = &fakeDetector{err: errors.New("connection refused")}
 	if _, err := fetchState(context.Background(), d, time.Second); err == nil {
 		t.Error("오류를 돌려주지 않았다")
+	}
+}
+
+// 연결 조회는 기존 화면처럼 1분씩 나누지 않고 범위 전체를 한 번에 받는다.
+func TestFetchConnections(t *testing.T) {
+	f := &fakeTopology{resp: &detpb.QueryConnectionsResponse{Reports: []*detpb.ConnectionReportRow{{Node: "node-a"}}}}
+	before := time.Now()
+	resp, err := fetchConnections(context.Background(), f, at(0), at(900), time.Second)
+	if err != nil || len(resp.GetReports()) != 1 {
+		t.Fatalf("결과 = %v, 오류 = %v", resp, err)
+	}
+	if len(f.reqs) != 1 || !f.reqs[0].GetFrom().AsTime().Equal(at(0)) || !f.reqs[0].GetTo().AsTime().Equal(at(900)) {
+		t.Errorf("조회 = %v", f.reqs)
+	}
+	within(t, f.deadline, before, time.Now(), time.Second)
+
+	f = &fakeTopology{err: errors.New("unavailable")}
+	if _, err := fetchConnections(context.Background(), f, at(0), at(60), time.Second); err == nil || !strings.Contains(err.Error(), "query connections") {
+		t.Errorf("오류 = %v", err)
 	}
 }

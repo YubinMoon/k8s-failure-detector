@@ -74,7 +74,7 @@ func run() int {
 		return 1
 	}
 	slog.Info("dashboard listening", "addr", lis.Addr().String())
-	if err := serve(ctx, cfg, lis, detpb.NewCollectorClient(colConn), detpb.NewDetectorClient(detConn), time.Now); err != nil {
+	if err := serve(ctx, cfg, lis, detpb.NewCollectorClient(colConn), detpb.NewTopologyClient(colConn), detpb.NewDetectorClient(detConn), time.Now); err != nil {
 		slog.Error("dashboard failed", "err", err)
 		return 1
 	}
@@ -89,9 +89,9 @@ func closeConn(name string, conn *grpc.ClientConn) {
 
 // serve는 HTTP 서버를 돌리고, ctx가 끝나면 처리 중인 요청을 마친 뒤 멈춘다.
 func serve(ctx context.Context, cfg config.DashboardConfig, lis net.Listener,
-	collector detpb.CollectorClient, detector detpb.DetectorClient, now func() time.Time) error {
+	collector detpb.CollectorClient, topology detpb.TopologyClient, detector detpb.DetectorClient, now func() time.Time) error {
 	srv := &http.Server{
-		Handler:           dashboard.NewServer(cfg, collector, detector, now).Handler(),
+		Handler:           dashboard.NewServer(cfg, collector, topology, detector, now).Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	serveErr := make(chan error, 1)

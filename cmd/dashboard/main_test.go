@@ -29,6 +29,15 @@ func (fakeCollector) Query(context.Context, *detpb.QueryRequest) (*detpb.QueryRe
 	return &detpb.QueryResponse{}, nil
 }
 
+// fakeTopology는 빈 연결 조회 결과를 돌려주는 가짜 Collector gRPC 서버(detection.Topology)다.
+type fakeTopology struct {
+	detpb.UnimplementedTopologyServer
+}
+
+func (fakeTopology) QueryConnections(context.Context, *detpb.QueryRequest) (*detpb.QueryConnectionsResponse, error) {
+	return &detpb.QueryConnectionsResponse{}, nil
+}
+
 // fakeDetector는 cart 서비스 하나가 UP인 판정 결과를 돌려주는 가짜 Detection Engine gRPC 서버다.
 // entered가 있으면 호출이 들어왔음을 알리고, release가 닫힐 때까지 응답하지 않는다.
 type fakeDetector struct {
@@ -70,6 +79,7 @@ func startServe(t *testing.T, det *fakeDetector) (string, context.CancelFunc, ch
 	grpcLis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	detpb.RegisterCollectorServer(gs, fakeCollector{})
+	detpb.RegisterTopologyServer(gs, fakeTopology{})
 	detpb.RegisterDetectorServer(gs, det)
 	go func() { _ = gs.Serve(grpcLis) }()
 	t.Cleanup(gs.Stop)
@@ -89,7 +99,8 @@ func startServe(t *testing.T, det *fakeDetector) (string, context.CancelFunc, ch
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, cfg, lis, detpb.NewCollectorClient(conn), detpb.NewDetectorClient(conn), func() time.Time { return testNow })
+		done <- serve(ctx, cfg, lis, detpb.NewCollectorClient(conn), detpb.NewTopologyClient(conn), detpb.NewDetectorClient(conn),
+			func() time.Time { return testNow })
 	}()
 	return "http://" + lis.Addr().String(), cancel, done
 }
@@ -136,6 +147,16 @@ func TestServe(t *testing.T) {
 	}
 	if code, body := httpGet(t, base+"/healthz"); code != http.StatusOK || body != "ok\n" {
 		t.Errorf("/healthz = %d %q", code, body)
+	}
+	// 서비스 토폴로지는 같은 Collector 연결의 detection.Topology로 조회한다. 연결 보고가 없으면 cart는 "연결 없음"이다.
+	code, body = httpGet(t, base+"/topology")
+	if code != http.StatusOK {
+		t.Fatalf("서비스 토폴로지 응답 = %d", code)
+	}
+	for _, want := range []string{"서비스 토폴로지", `data-node="shop/cart"`, "연결 없음", "12:00:00 UTC"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("서비스 토폴로지에 %q가 없다", want)
+		}
 	}
 
 	cancel()

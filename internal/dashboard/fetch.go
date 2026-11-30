@@ -49,3 +49,15 @@ func fetchState(ctx context.Context, d detpb.DetectorClient, timeout time.Durati
 	}
 	return st, nil
 }
+
+// fetchConnections는 서비스 토폴로지용 연결 보고·연결·missing 행을 [from, to) 범위 전체로 한 번에 가져온다.
+// 기존 화면처럼 1분씩 나누지 않는다. 연결 행만 받으므로 응답이 작다고 보고, 15분 범위의 응답 시간과 크기는 클러스터에서 잰다.
+func fetchConnections(ctx context.Context, c detpb.TopologyClient, from, to time.Time, timeout time.Duration) (*detpb.QueryConnectionsResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := c.QueryConnections(ctx, &detpb.QueryRequest{From: timestamppb.New(from), To: timestamppb.New(to)})
+	if err != nil {
+		return nil, fmt.Errorf("query connections: %w", err)
+	}
+	return resp, nil
+}
