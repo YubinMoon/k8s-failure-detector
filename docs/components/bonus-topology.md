@@ -1,6 +1,6 @@
 # 보너스 구현: 서비스 토폴로지
 
-> 상태: **구현**. 단위 테스트를 통과했습니다. 8절의 클러스터 확인은 아직 하지 않았습니다.
+> 상태: **구현**. 단위 테스트를 통과했고, 배포와 정상 상태의 호출 관계를 학교 클라우드 클러스터에서 확인했습니다. 장애를 넣는 확인은 아직 하지 않았습니다.
 
 Detection Engine은 서비스마다 상태를 판정하지만 서비스 사이의 호출 관계는 보지 않습니다. 헬스체크는 각 노드의 Agent가 자기 노드 Pod로 보내므로, "서비스 A → 서비스 B" 호출 하나만 막힌 경우는 보이지 않습니다([Monitoring Agent](monitoring-agent.md) 9절). 이 문서는 보너스 구현으로, 각 Pod가 실제로 맺은 TCP 연결을 Agent가 읽어 서비스를 노드로 하고 호출 관계를 방향이 있는 선으로 그리는 **서비스 토폴로지** 화면을 설명합니다. 기존 한 화면 대시보드와 장애 판정은 바꾸지 않습니다.
 
@@ -249,12 +249,12 @@ Dashboard에 `GET /topology`를 더합니다. 기존 화면처럼 서버에서 H
 
 ## 7. 구현 순서와 테스트
 
-각 단계는 테스트를 먼저 작성해 실패를 확인한 뒤 구현하고, `gofmt`, `go vet`, `golangci-lint`, `go test`를 통과하면 다음 단계로 넘어갑니다. 아래 1~3단계와 5~8단계는 이 순서로 구현했고 단위 테스트를 통과했습니다. 4단계는 클러스터에서 확인할 일이 남아 있습니다.
+각 단계는 테스트를 먼저 작성해 실패를 확인한 뒤 구현하고, `gofmt`, `go vet`, `golangci-lint`, `go test`를 통과하면 다음 단계로 넘어갑니다. 아래 1~3단계와 5~8단계는 이 순서로 구현했고 단위 테스트를 통과했습니다. 4단계는 단위 테스트 대신 아래 방법으로 확인했습니다.
 
 1. **proto**: 새 파일 `proto/agent/topology.proto`(`agent.Topology`, `ConnectionReport`, `Connection`)와 `proto/detection/topology.proto`(`detection.Topology`, `QueryConnectionsResponse`, `ConnectionReportRow`, `ConnectionRow`)를 만들고, 지금의 생성 명령으로 코드를 생성합니다. 기존 `.proto` 파일과 생성 코드에 바뀐 곳이 없는지 확인합니다.
 2. **상대 이름 붙이기**: Service selector 라벨로 이름 정하기, selector가 없거나 selector에 서비스 라벨이 없는 Service, headless Service(ClusterIP 없음) 제외, 포트가 여러 개인 Service, Pod IP로 찾기, hostNetwork Pod·끝난 Pod·IP가 없는 Pod 제외, 찾지 못한 주소를 테스트합니다.
 3. **소켓 묶기**: `LISTEN` 포트 소켓과 루프백 제외, IPv4-mapped 주소 정규화, 같은 상대 묶기, `SYN_SENT`·재전송 수, RTT 최댓값(`ESTABLISHED`만), `tcp_info`가 없는 소켓을 테스트합니다. 소켓 목록을 받아 값을 돌려주는 함수로 만들어 커널 없이 테스트합니다.
-4. **소켓 읽기**: namespace에 들어가 sock_diag로 소켓을 받는 부분입니다. 권한과 커널이 필요해 단위 테스트 대신 클러스터에서 확인합니다. 이때 같은 노드의 Pod마다 결과가 다른지 봅니다. family를 빠뜨려 Agent 자신의 namespace를 읽으면, 오류 없이 모든 Pod가 같은 결과를 내기 때문입니다. 로컬 Docker에서 배포와 같은 조건(`--pid=host`, capability는 `SYS_ADMIN`·`SYS_PTRACE`만, `/proc` 읽기 전용)으로 다른 컨테이너의 소켓 목록을 읽어, 읽는 쪽이 아닌 대상 namespace의 소켓이 나오는 것과 두 capability 중 하나라도 빠지면 권한 오류가 나는 것은 확인했습니다. 같은 조건에서 AppArmor 프로필이 없는(unconfined) 프로세스의 PID로는 `permission denied`가 나고, 그 프로세스와 네트워크 namespace를 같이 쓰는 다른 컨테이너의 PID로는 같은 namespace의 소켓 목록이 읽히는 것도 확인했습니다(앱 컨테이너 PID를 쓰는 이유, 3절). Kubernetes 노드(containerd, AppArmor)에서는 아직 확인하지 않았습니다.
+4. **소켓 읽기**: namespace에 들어가 sock_diag로 소켓을 받는 부분입니다. 권한과 커널이 필요해 단위 테스트 대신 클러스터에서 확인합니다. 이때 같은 노드의 Pod마다 결과가 다른지 봅니다. family를 빠뜨려 Agent 자신의 namespace를 읽으면, 오류 없이 모든 Pod가 같은 결과를 내기 때문입니다. 로컬 Docker에서 배포와 같은 조건(`--pid=host`, capability는 `SYS_ADMIN`·`SYS_PTRACE`만, `/proc` 읽기 전용)으로 다른 컨테이너의 소켓 목록을 읽어, 읽는 쪽이 아닌 대상 namespace의 소켓이 나오는 것과 두 capability 중 하나라도 빠지면 권한 오류가 나는 것은 확인했습니다. 같은 조건에서 AppArmor 프로필이 없는(unconfined) 프로세스의 PID로는 `permission denied`가 나고, 그 프로세스와 네트워크 namespace를 같이 쓰는 다른 컨테이너의 PID로는 같은 namespace의 소켓 목록이 읽히는 것도 확인했습니다(앱 컨테이너 PID를 쓰는 이유, 3절). 학교 클라우드 클러스터의 Kubernetes 노드(containerd, AppArmor)에서도 연결 보고의 `missing` 없이 같은 노드의 Pod마다 다른 연결이 나오는 것을 확인했습니다.
 5. **Agent 수집과 전송**: 가짜 읽기 함수와 가짜 Collector로 다음을 테스트합니다. Agent 자기 Pod를 읽지 않음, pause가 아닌 앱 컨테이너 PID로 읽음(첫 PID가 거부되는 Pod), 같은 읽기 오류의 로그는 한 번만 남김, 목록 조회 실패 때 연결 행 없이 `missing` 한 줄만 보냄, cgroup·PID·소켓 읽기 실패와 부분 결과가 `missing`으로 남음, 연결 보고 실패 때 다시 보내지 않고 `send_failures`도 늘지 않음, `Unimplemented`에도 기본 보고와 Heartbeat가 그대로 감, 기본 보고가 큐에 남으면 연결 보고를 보내지 않음.
 6. **Collector**: 행 검사(음수 `rtt_ms` 포함), 세 표의 저장과 조회, 기간 경계, 보존 기간 정리(새 표 포함), 기존 `Query` 응답에 연결 행이 섞이지 않음을 테스트합니다.
 7. **Dashboard**: 선 판정(연속 횟수, 지연·실패, 벗어나기, 오래됨, 실패 유지), 관측 상태(수집 실패와 연결 없음 구분, 노드의 연결 보고가 오래됨, 노드 전체 `missing`), 배치(열, 순환, 외부 주소 칸, 5열 지도의 폭, 칸 안 이름 맞추기), 서비스 칸(감시 대상 아님, 빗금 칸), SVG(선 종류, 라벨, 굵기), `/topology` 응답과 기본 범위 5m, namespace 필터, Collector 조회 실패 표시, 설정 기본값과 검증을 테스트합니다. 가짜 데이터로 만든 화면을 브라우저로 확인합니다.
@@ -267,7 +267,7 @@ Dashboard에 `GET /topology`를 더합니다. 기존 화면처럼 서버에서 H
 
 ## 8. 클러스터 확인 계획
 
-> 상태: **계획**. 아직 하지 않았습니다.
+> 상태: **일부 확인**. 배포, 권한과 namespace, 조회 시간, 정상 상태를 확인했습니다. 연결 지연, 한 쌍 차단, 수신 차단, 자동 발견은 아직 하지 않았습니다.
 
 [학교 클라우드 테스트 계획](../tests/cloudstack-test.md)의 클러스터와 Online Boutique를 그대로 쓰고, 기록 방법(10절)도 같습니다. 각 확인에서 주입 시각과 화면이 바뀐 시각을 기록하고 화면을 캡처합니다.
 
@@ -298,6 +298,6 @@ Dashboard에 `GET /topology`를 더합니다. 기존 화면처럼 서버에서 H
 - **소켓 읽기 시간**: Pod마다 차례로 읽고 요청마다 1초 제한 시간을 겁니다. 응답하지 않는 Pod가 많으면 수집 주기가 길어질 수 있습니다.
 - **IPv6를 끈 노드와 dual-stack**: IPv4와 IPv6 소켓 목록을 함께 읽으므로, IPv6 요청이 실패하는 커널에서는 그 노드의 모든 Pod가 읽기 실패(`READ_ERROR`)가 됩니다. 이름을 붙일 때는 Service와 Pod의 첫 IP만 씁니다.
 - **칸이 많은 지도**: 칸이 수십 개를 넘으면 열이 길어지거나 선이 겹칠 수 있습니다. 열이 많아 지도가 화면보다 넓으면 화면 폭에 맞춰 줄이므로 글자가 작아집니다(1440px 화면에서는 6열부터). Collector 조회가 실패하면 선이 없어 모든 칸이 한 열에 놓이므로 세로로 스크롤해야 합니다.
-- **조회 크기**: 연결 조회는 범위 전체를 한 번에 받습니다. 15분 범위의 응답 크기와 시간은 아직 재지 않았습니다(8절 "조회 시간").
+- **조회 크기**: 연결 조회는 범위 전체를 한 번에 받습니다. 학교 클라우드 클러스터(노드 3대, Online Boutique)에서 15분 조회 결과는 JSON으로 약 1.8MB였고 `/topology` 응답은 0.25초보다 짧았습니다. 노드와 연결이 더 많은 클러스터에서는 재지 않았습니다.
 - **권한 증가**: Agent에 `SYS_ADMIN`, `SYS_PTRACE`가 더해집니다. 노드의 모든 Pod 네트워크 namespace에 들어갈 수 있으므로 Agent 이미지와 배포를 관리하는 범위를 좁게 유지해야 합니다.
 - **API 조회 부하**: Agent마다 주기마다 Service와 Pod 전체를 조회합니다. 노드와 Pod가 많은 클러스터에서는 watch 방식으로 바꿔야 합니다.

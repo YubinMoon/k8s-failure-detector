@@ -1,6 +1,6 @@
 # kind 테스트 계획
 
-> 상태: **계획**. 아직 실행하지 않았습니다.
+> 상태: **실행**. 4~11절을 로컬 kind 클러스터에서 실행했고, 발견한 코드 문제는 고친 뒤 확인했습니다. 이때는 이미지를 직접 빌드해 노드에 넣었습니다.
 
 로컬 kind 클러스터에 Online Boutique와 네 구성 요소(Monitoring Agent, Metrics Collector, Detection Engine, Dashboard)를 배포해 전체 흐름이 동작하는지 확인하고, 장애 실험을 미리 연습하는 계획입니다. 여기서 문제를 찾아 고친 뒤 교내 DKU Cloud(Apache CloudStack)의 다중 VM 클러스터에서 노드 장애를 포함한 본 실험을 합니다.
 
@@ -65,7 +65,7 @@
 - **CNI**: Calico v3.33.1. 다중 VM 클러스터와 같은 CNI를 쓰고, 연결 차단 실험에서 NetworkPolicy로 연결을 막기 위해서입니다.
 - **Online Boutique**: v0.10.7의 `release/kubernetes-manifests.yaml`
 
-**새로 만들 파일**
+**배포 파일**
 
 - **`Dockerfile`**: multi-stage 파일 하나에서 `--target`으로 구성 요소를 고릅니다. 정적 빌드(`CGO_ENABLED=0`)한 바이너리만 distroless 이미지에 넣습니다.
 - **`deploy/kind/cluster.yaml`**: kind 클러스터 구성입니다.
@@ -82,7 +82,7 @@ mkdir -p "$OUT"
 
 ## 4. 클러스터 없이 화면 확인
 
-Dashboard를 아직 브라우저로 본 적이 없으므로 클러스터를 만들기 전에 화면과 실패 표시부터 확인합니다. Agent 없이 띄우므로 서비스와 노드는 비어 있습니다.
+클러스터를 만들기 전에 Dashboard의 화면과 실패 표시부터 브라우저로 확인합니다. Agent 없이 띄우므로 서비스와 노드는 비어 있습니다.
 
 **빌드와 실행**
 
@@ -112,15 +112,20 @@ COLLECTOR_ADDR=127.0.0.1:9000 DETECTOR_ADDR=127.0.0.1:9001 "$OUT/bin/dashboard"
 
 ## 5. 클러스터 만들기
 
-`deploy/kind/cluster.yaml`에 둘 내용입니다.
+`deploy/kind/cluster.yaml`의 내용입니다.
 
 ```yaml
+# kind 테스트용 클러스터 (docs/tests/kind-test.md 5절)
+# kind(Docker 컨테이너를 노드로 쓰는 Kubernetes)로 노드 3개짜리 클러스터를 만듭니다.
+#   - Cluster: control-plane 1개와 worker 2개, 네트워크 설정
+# kubectl이 아니라 `kind create cluster --config`에 넘기는 파일입니다.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: failure-detector
 networking:
   disableDefaultCNI: true     # 기본 CNI(kindnet) 대신 Calico를 설치합니다
   podSubnet: 10.244.0.0/16    # 흔한 LAN 대역(192.168.x.x)과 겹치지 않게 kind 기본 대역을 씁니다
+# 노드 목록입니다. 세 노드 모두 같은 버전을 쓰도록 이미지를 digest(@sha256)로 고정합니다.
 nodes:
   - role: control-plane
     image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
@@ -156,16 +161,32 @@ done
 
 **이미지**
 
+네 구성 요소의 이미지(`linux/amd64`)는 GitHub 컨테이너 레지스트리에 있고, `deploy/k8s/` 매니페스트에 `ghcr.io/yubinmoon/failure-detector/<이름>:v1.0`으로 적혀 있습니다. 노드가 직접 내려받으므로 빌드하지 않아도 됩니다. 매니페스트의 `imagePullPolicy`는 `IfNotPresent`라 노드에 같은 이름의 이미지가 있으면 그것을 쓰고, 없으면 레지스트리에서 받습니다.
+
+**직접 빌드할 때 (선택)**
+
+코드를 고쳤거나 레지스트리에서 이미지를 받을 수 없을 때만 따릅니다. 매니페스트에 적힌 이름과 태그로 빌드해 kind 노드에 넣습니다.
+
 ```sh
-for c in agent collector detector dashboard; do
-  docker build --target "$c" -t "failure-detector/$c:kind-dev" .
-done
-kind load docker-image --name failure-detector \
-  failure-detector/agent:kind-dev failure-detector/collector:kind-dev \
-  failure-detector/detector:kind-dev failure-detector/dashboard:kind-dev
+docker build --target agent -t ghcr.io/yubinmoon/failure-detector/agent:v1.0 .
+docker build --target collector -t ghcr.io/yubinmoon/failure-detector/collector:v1.0 .
+docker build --target detector -t ghcr.io/yubinmoon/failure-detector/detector:v1.0 .
+docker build --target dashboard -t ghcr.io/yubinmoon/failure-detector/dashboard:v1.0 .
+
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/agent:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/collector:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/detector:v1.0
+kind load docker-image --name failure-detector ghcr.io/yubinmoon/failure-detector/dashboard:v1.0
 ```
 
-매니페스트의 `imagePullPolicy`는 `IfNotPresent`로 두어 kind에 넣은 이미지를 씁니다. 코드를 고친 뒤에는 다시 빌드·적재하고 `kubectl rollout restart`로 바꿉니다.
+모니터링을 이미 배포했다면 Pod를 다시 만들어야 새로 넣은 이미지를 씁니다.
+
+```sh
+kubectl rollout restart -n monitoring ds/monitoring-agent
+kubectl rollout restart -n monitoring deploy/metrics-collector
+kubectl rollout restart -n monitoring deploy/detection-engine
+kubectl rollout restart -n monitoring deploy/dashboard
+```
 
 **Online Boutique**
 
@@ -200,7 +221,7 @@ ConfigMap에 넣는 값입니다. 적지 않은 값은 코드 기본값을 씁�
   - Pod 라벨 `app.kubernetes.io/name: monitoring-agent`는 `AGENT_SELECTOR` 기본값과 맞춥니다. control-plane에도 뜨도록 `node-role.kubernetes.io/control-plane` taint를 허용합니다.
 - **Collector**: 기본값(`DB_PATH=/data/collector.db`, `GRPC_PORT=9000`, `RETENTION=24h`)을 쓰고 `/data`에 PVC `collector-data`를 붙입니다. kind의 기본 저장소 클래스 `standard`가 볼륨을 만듭니다.
 - **Detection Engine**: `COLLECTOR_ADDR`는 Agent와 같고, `TARGET_NAMESPACES=boutique`로 Online Boutique만 판정합니다. 기준값과 연속 횟수는 기본값으로 시작합니다.
-- **Dashboard**: `COLLECTOR_ADDR`와 `DETECTOR_ADDR=detection-engine.monitoring.svc.cluster.local:9000`을 넣습니다. 화면은 `kubectl port-forward`로만 엽니다.
+- **Dashboard**: `COLLECTOR_ADDR`와 `DETECTOR_ADDR=detection-engine.monitoring.svc.cluster.local:9000`을 넣고, 서비스 토폴로지가 처음 보여 줄 namespace로 `TOPOLOGY_NAMESPACE=boutique`를 둡니다. 화면은 `kubectl port-forward`로만 엽니다.
 
 ## 7. 배포 확인
 
@@ -677,4 +698,4 @@ docker exec failure-detector-worker2 tc qdisc del dev eth0 root
    ```
 
 3. **배포 설정 문제**: `deploy/` 매니페스트의 권한, 환경 변수, 마운트, probe 설정을 고칩니다. 구성 요소 문서의 "배포 구성"과 달라지면 문서도 함께 고칩니다.
-4. **다시 배포**: 이미지를 다시 빌드해 `kind load docker-image`로 넣고 `kubectl rollout restart`로 바꾼 뒤, 실패한 단계의 통과 기준부터 다시 확인합니다.
+4. **다시 배포**: 6절의 "직접 빌드할 때"대로 이미지를 다시 빌드해 넣고 `kubectl rollout restart`로 바꾼 뒤, 실패한 단계의 통과 기준부터 다시 확인합니다.

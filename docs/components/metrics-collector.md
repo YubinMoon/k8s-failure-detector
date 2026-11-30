@@ -1,6 +1,6 @@
 # Metrics Collector
 
-> 상태: **구현**. 단위 테스트를 통과했습니다. 배포 파일은 전체 시스템 테스트를 준비하면서 작성합니다.
+> 상태: **구현**. 단위 테스트를 통과했고, kind와 학교 클라우드 클러스터에서 확인했습니다.
 Metrics Collector는 클러스터에 **하나만** 배포되어, 모든 노드의 Monitoring Agent가 보낸 보고와 Heartbeat를 받아 검사·정규화한 뒤 SQLite 파일에 저장합니다. Detection Engine은 저장된 관측값을 Collector에 조회해 장애를 판정하고, Dashboard는 같은 방법으로 조회해 메트릭 그래프를 그립니다. Agent가 따로 보내는 연결 보고도 저장했다가 Dashboard의 [서비스 토폴로지](bonus-topology.md)에 돌려줍니다. Collector는 측정이나 장애 판정을 하지 않습니다.
 
 ## 목차
@@ -297,9 +297,9 @@ connection_missing:                        # 연결 보고의 missing, 열은 mi
 
 ### 데이터 양 (예상)
 
-노드 4개, Pod 30개 정도면 5초마다 보고 4건과 행 약 120개가 생깁니다. Pod, 컨테이너, 헬스체크가 각각 Pod 수만큼이고, 노드 사이 측정이 4×3 = 12개입니다. 하루에 약 200만 행입니다. 실제 파일 크기와 저장·조회 시간은 전체 시스템 테스트에서 측정합니다.
+노드 4개, Pod 30개 정도면 5초마다 보고 4건과 행 약 120개가 생깁니다. Pod, 컨테이너, 헬스체크가 각각 Pod 수만큼이고, 노드 사이 측정이 4×3 = 12개입니다. 하루에 약 200만 행입니다. 학교 클라우드 클러스터(노드 3대)에서 약 하루치를 저장한 DB 파일은 약 400MB였고, 15분 범위 화면의 응답은 1초보다 짧았습니다. 저장 시간은 따로 재지 않았습니다.
 
-연결 보고는 5초마다 노드마다 1건(`connection_reports` 1행)이고, 연결 행은 Pod가 연 상대 주소마다 1행입니다. Online Boutique는 서비스 사이 호출 관계가 16개이므로, 시스템 Pod의 연결을 더해도 5초마다 연결 행 수십 개 정도가 더해질 것으로 예상합니다. 연결 보고를 더한 뒤의 파일 증가량은 아직 재지 않았습니다.
+연결 보고는 5초마다 노드마다 1건(`connection_reports` 1행)이고, 연결 행은 Pod가 연 상대 주소마다 1행입니다. Online Boutique는 서비스 사이 호출 관계가 16개이므로, 시스템 Pod의 연결을 더해도 5초마다 연결 행 수십 개 정도가 더해질 것으로 예상합니다. 같은 클러스터에서 연결 보고를 더하고 보존 기간 삭제가 도는 동안 파일은 초당 약 1KB 늘었습니다. 이 값으로 추정하면 연결 표는 하루 약 90MB입니다.
 
 ## 6. 조회
 
@@ -386,7 +386,7 @@ QueryConnectionsResponse:                  # 각 목록은 observed_at 오름차
 
 ### 배포 구성
 
-> 상태: **설계**. 배포 파일(Dockerfile, Kubernetes 매니페스트)은 아직 없습니다. 전체 시스템 테스트를 준비하면서 아래 설계대로 작성합니다.
+> 상태: **구현**. 배포 파일은 `Dockerfile`과 `deploy/k8s/collector.yaml`입니다.
 
 - **이미지**: 정적 바이너리 + distroless (셸 없는 최소 이미지). distroless의 `nonroot` 사용자(UID·GID 65532)로 실행합니다.
 - **배포 단위**: Deployment, 복제본 1개
@@ -408,26 +408,36 @@ QueryConnectionsResponse:                  # 각 목록은 observed_at 오름차
 - **묶음 고정**: PV의 `claimRef`에 `monitoring/collector-data`를 적어 다른 PVC가 이 볼륨을 가져가지 않게 합니다. PVC를 지워도 디렉터리의 DB 파일은 남습니다(`Retain`).
 - **hostPath를 쓰지 않는 이유**: hostPath 볼륨으로도 같은 디렉터리를 쓸 수 있지만, Deployment의 볼륨과 노드 지정을 클러스터마다 다르게 적어야 합니다. `local` PV를 쓰면 Deployment와 PVC는 어느 클러스터에서나 같고 PV 파일 하나만 더합니다.
 
+`deploy/cloudstack/collector-pv.yaml`의 내용입니다.
+
 ```yaml
+# 저장소 클래스가 없는 클러스터에서 Collector PVC(monitoring/collector-data)와 묶을 local 볼륨.
+# 적용 전에 Collector를 둘 worker에 라벨 failure-detector/collector-data=true를 붙이고,
+# 그 노드에 /var/lib/failure-detector를 65532 소유, 권한 700으로 만들어 둔다.
+#   - PersistentVolume: 정해 둔 노드의 디렉터리를 PVC에 제공하는 볼륨
 apiVersion: v1
 kind: PersistentVolume
 metadata:
   name: collector-data
 spec:
-  capacity:
+  capacity:                           # PVC가 요청한 크기(2Gi) 이상이어야 묶인다
     storage: 2Gi
-  accessModes: [ReadWriteOnce]
-  persistentVolumeReclaimPolicy: Retain
-  claimRef:                           # 이 PVC만 이 볼륨을 씁니다
+  accessModes:                        # 한 번에 한 노드에서만 읽고 쓴다
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain   # PVC를 지워도 DB 파일을 남긴다
+  claimRef:                           # 이 PVC만 이 볼륨을 쓴다
     namespace: monitoring
     name: collector-data
-  local:
-    path: /var/lib/failure-detector   # 배포 전에 65532 소유로 만들어 둡니다
-  nodeAffinity:                       # 라벨을 붙인 노드에서만 씁니다
+  local:                              # 노드 디스크의 디렉터리를 쓴다
+    path: /var/lib/failure-detector   # 배포 전에 65532 소유로 만들어 둔다
+  nodeAffinity:                       # 라벨을 붙인 노드에서만 쓴다
     required:
       nodeSelectorTerms:
         - matchExpressions:
-            - {key: failure-detector/collector-data, operator: In, values: ["true"]}
+            - key: failure-detector/collector-data
+              operator: In
+              values:
+                - "true"
 ```
 
 ### 노드 장애 실험 대상 노드
@@ -441,7 +451,7 @@ spec:
 
 ## 8. 테스트
 
-단위 테스트만 수행했습니다(`internal/config`, `internal/store`, `internal/collector`, `cmd/collector`). `go test -count=1 ./...`로 실행합니다. 저장소를 가짜로 바꾸지 않고, 테스트마다 임시 디렉터리의 실제 SQLite 파일과 메모리 안의 gRPC 연결(`bufconn`)·로컬 TCP 리스너를 씁니다.
+아래는 단위 테스트입니다(`internal/config`, `internal/store`, `internal/collector`, `cmd/collector`). `go test -count=1 ./...`로 실행합니다. 클러스터에서의 확인은 [kind 테스트](../tests/kind-test.md)와 [학교 클라우드 테스트](../tests/cloudstack-test.md)에서 했습니다. 단위 테스트는 저장소를 가짜로 바꾸지 않고, 테스트마다 임시 디렉터리의 실제 SQLite 파일과 메모리 안의 gRPC 연결(`bufconn`)·로컬 TCP 리스너를 씁니다.
 
 - **수신 검사**: 4절의 거부 항목마다 `INVALID_ARGUMENT`가 나오고 아무 행도 저장되지 않음. 거부하지 않는 경우(빈 `optional` 값, 비어 있는 `grpc`, 빈 묶음)는 성공
 - **값 없음과 0**: 비어 있는 `optional` 값은 NULL로, 0은 0으로 저장되고 조회 응답에서도 구분됨
@@ -460,7 +470,7 @@ spec:
 - **단일 장애 지점**: Collector가 하나뿐이라 Collector가 멈추면 모든 노드의 데이터가 함께 멈춥니다. Agent가 보관할 수 있는 동안(기본 약 10분)의 보고는 나중에 다시 오지만, Heartbeat는 다시 오지 않아 그 구간이 모든 노드에서 함께 빕니다. Detection Engine은 모든 노드의 Heartbeat가 한꺼번에 끊기면 노드 장애가 아니라 Collector 쪽 문제로 봐야 합니다.
 - **Collector가 놓인 노드의 장애**: 그 노드가 멈추면 Collector도 멈춥니다. 볼륨이 그 노드의 디스크에 있으면(`local` 볼륨, kind의 기본 저장소) 노드가 돌아올 때까지 Collector가 다른 노드에서 다시 뜨지 못하고, 네트워크 볼륨이어도 Kubernetes가 다른 노드에 다시 만들기까지 몇 분이 걸립니다. 그래서 노드 장애 실험 대상 노드에는 Collector를 두지 않고(7절), 실험 기록에 Collector의 위치를 남깁니다.
 - **저장과 조회가 차례로 실행됨**: DB 연결이 하나라서 긴 조회가 실행되는 동안 저장이 기다립니다. Agent의 제한 시간(기본 3초)을 넘기면 Agent가 다시 보내므로 데이터를 잃지는 않지만 도착이 늦어집니다.
-- **응답 크기 한도**: `Query`는 8개 표를 한 번에 돌려주므로 긴 기간을 조회하면 4MiB를 넘어 실패할 수 있습니다. `QueryConnections`는 연결 표만 담아 Dashboard가 표시 범위(최대 15분)를 한 번에 조회하지만, 그 응답 크기와 조회 시간은 아직 재지 않았습니다.
+- **응답 크기 한도**: `Query`는 8개 표를 한 번에 돌려주므로 긴 기간을 조회하면 4MiB를 넘어 실패할 수 있습니다. `QueryConnections`는 연결 표만 담아 Dashboard가 표시 범위(최대 15분)를 한 번에 조회합니다. 학교 클라우드 클러스터(노드 3대)에서 15분 조회 결과는 JSON으로 약 1.8MB였습니다. 노드와 연결이 더 많은 클러스터에서는 재지 않았습니다.
 - **연결 보고 중복과 유실**: 연결 보고는 순번이 없어 중복을 가려내지 않습니다. Agent가 다시 보내지 않으므로 Collector가 멈췄던 구간의 연결 기록은 비어 있습니다.
 - **노드 시계**: 관측 시각은 각 노드의 시계라서 노드 사이 시계가 어긋나면 노드별 시계열도 어긋납니다. Collector는 보정하지 않고 수신 시각만 함께 남깁니다. 수신 시각과 관측 시각의 차이에는 시계 차이와 전송 지연이 섞여 있어 둘을 나눌 수 없습니다.
 - **묶음 단위 거부**: 묶음 안에 잘못된 보고가 하나라도 있으면 같은 묶음의 정상 보고도 함께 버려집니다.

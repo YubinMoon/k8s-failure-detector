@@ -1,6 +1,6 @@
 # 학교 클라우드 테스트 계획
 
-> 상태: **계획**. 아직 실행하지 않았습니다.
+> 상태: **실행**. 학교 클라우드 클러스터에서 배포 확인, 정상 상태 측정, 관측 쪽 장애 테스트, 장애 실험(축출 확인 제외)을 했습니다. 장애 실험 때는 worker 한 대가 클러스터에 가입하지 못해 노드 3대였습니다. 지금의 Terraform 설정과 레지스트리 이미지로는 노드 4대에 배포해 모두 UP인 것을 확인했습니다.
 
 [kind 테스트](kind-test.md)를 통과한 뒤 교내 DKU Cloud(Apache CloudStack)에 CloudStack Kubernetes Service(CKS)로 4노드 클러스터를 만들어 장애 실험을 하는 계획입니다. kind와 같은 절차는 kind 문서의 해당 절을 가리키고, 학교 클라우드에서 달라지는 것만 자세히 적습니다.
 
@@ -51,7 +51,7 @@
 1. **사전 조건 확인**: kind 테스트 통과, VPN 연결, 할당량을 확인합니다.
 2. **클러스터 만들기**: Terraform `plan`을 먼저 확인한 뒤 CKS 클러스터를 만듭니다.
 3. **접속과 노드 점검**: kubeconfig를 받고, 노드에 SSH로 들어가 kind와 달라지는 항목을 확인합니다.
-4. **이미지 넣기와 배포**: 네 구성 요소 이미지를 노드에 넣고 Online Boutique와 모니터링 매니페스트를 올립니다.
+4. **배포**: Online Boutique와 모니터링 매니페스트를 올립니다. 네 구성 요소 이미지는 노드가 레지스트리에서 받습니다.
 5. **배포 확인과 정상 상태 측정**: kind 7절을 다시 확인하고 장애 없이 60분 둡니다.
 6. **관측 쪽 장애 테스트**: kind 9절을 한 번씩 다시 합니다.
 7. **장애 실험**: 다섯 실험을 회차마다 기록하며 반복합니다.
@@ -99,7 +99,7 @@ ping -c 3 10.0.0.1
 
 - **VM·CPU·메모리**: Medium 4대로 VM 4, CPU 8, 메모리 16384MiB입니다. CPU와 메모리 한도를 꽉 채웁니다. CKS가 만드는 가상 라우터는 시스템 VM이라 계정 한도에 들어가지 않는 것으로 봅니다(확인 필요).
 - **저장소**: root disk 20GB × 4 = 80GB, volume 4개입니다.
-- **네트워크·IP**: CKS가 만드는 isolated network 1개와 source NAT public IP 1개입니다. `frontend-external`이 IP를 받으면 1개를 더 씁니다(7절).
+- **네트워크·IP**: Terraform이 만드는 isolated network 1개와 CKS가 받는 source NAT public IP 1개입니다. `frontend-external`이 IP를 받으면 1개를 더 씁니다(7절).
 - **생성 전 확인**: CloudStack 웹 UI 대시보드에서 계정의 VM이 0개이고 CPU·메모리 사용량이 0인지 봅니다. 기본 설정에서는 정지된 VM도 CPU·메모리 사용량에 들어가므로, VM이 하나라도 남아 있으면 생성이 실패합니다. `terraform plan`은 할당량을 검사하지 않습니다.
 
 **인증 정보**
@@ -113,7 +113,7 @@ test -n "$CLOUDSTACK_API_KEY" && test -n "$CLOUDSTACK_SECRET_KEY" && echo "keys 
 
 **SSH 키**
 
-노드에 들어가 네트워크 지연·노드 장애 실험을 하고 이미지를 넣으려면 SSH가 필요합니다. 이 실험 전용 키를 만들고 공개키만 Terraform으로 CloudStack에 등록합니다.
+노드에 들어가 네트워크 지연·노드 장애 실험을 하거나 직접 빌드한 이미지를 넣으려면 SSH가 필요합니다. 이 실험 전용 키를 만들고 공개키만 Terraform으로 CloudStack에 등록합니다.
 
 ```sh
 ssh-keygen -t ed25519 -f ~/.ssh/dku-cks -C dku-cks
@@ -132,16 +132,16 @@ mkdir -p "$OUT"
 
 ## 4. Terraform 구성
 
-**새로 만들 파일 (`deploy/cloudstack/`)**
+**파일 (`deploy/cloudstack/`)**
 
-- **`main.tf`**: Terraform·provider 버전 고정, provider 설정, SSH 키 쌍, CKS 클러스터, kubeconfig data source
+- **`main.tf`**: Terraform·provider 버전 고정, provider 설정, SSH 키 쌍, 노드 네트워크, CKS 클러스터, kubeconfig data source
 - **`variables.tf`**: 아래 변수와 기본값입니다. 기본값으로 충분하므로 `terraform.tfvars`는 두지 않습니다.
 - **`outputs.tf`**: API 서버 IP와 kubeconfig(sensitive)
 - **`.gitignore`**: state, plan 파일, 변수 파일을 git에서 뺍니다.
 - **`.terraform.lock.hcl`**: `terraform init`이 만드는 provider 잠금 파일입니다. 같은 provider를 다시 받을 수 있게 커밋합니다.
 - **`collector-pv.yaml`**: 저장소 클래스가 없을 때 Collector가 쓸 `local` PersistentVolume입니다(7절). Terraform 파일이 아니라 `kubectl`로 적용합니다.
 
-**`main.tf`에 둘 내용**
+**`main.tf`의 내용**
 
 ```hcl
 terraform {
@@ -154,16 +154,30 @@ terraform {
   }
 }
 
-# API 주소와 키는 CLOUDSTACK_API_URL, CLOUDSTACK_API_KEY, CLOUDSTACK_SECRET_KEY 환경 변수에서 읽습니다.
+# API 주소와 키는 CLOUDSTACK_API_URL, CLOUDSTACK_API_KEY, CLOUDSTACK_SECRET_KEY 환경 변수에서 읽는다.
 provider "cloudstack" {
-  # 비동기 작업 하나를 기다리는 시간(초). 기본 300초는 노드 4개를 만드는 CKS 생성에 짧을 수 있습니다.
+  # 비동기 작업 하나를 기다리는 시간(초). 기본 300초는 노드 4개를 만드는 CKS 생성에 짧을 수 있다.
   timeout = 1800
 }
 
-# 공개키만 등록합니다. 개인키는 CloudStack과 state에 들어가지 않습니다.
+# 공개키만 등록한다. 개인키는 CloudStack과 state에 들어가지 않는다.
 resource "cloudstack_ssh_keypair" "cks" {
   name       = var.keypair_name
   public_key = file(pathexpand(var.ssh_public_key_path))
+}
+
+# 노드가 쓸 Isolated 네트워크를 클러스터보다 먼저 만든다.
+# 이유: 이 zone의 게스트 네트워크는 1450바이트보다 큰 패킷을 버린다(MTU 1450).
+#   - CKS가 네트워크를 직접 만들면 MTU가 1500으로 잡혀, 노드가 큰 패킷을 보내다 kubelet·Calico 연결이 멈췄다.
+#   - createNetwork API로 만든 네트워크는 zone 상한인 1450을 MTU로 갖고,
+#     가상 라우터 DHCP가 노드에 MTU 1450을 알려 주므로 노드에서 따로 MTU를 고칠 필요가 없다.
+# 공인 IP, 방화벽·포트포워딩 규칙은 이 네트워크 위에 CKS가 만든다.
+resource "cloudstack_network" "k8s" {
+  name             = "${var.cluster_name}-network"
+  display_text     = "${var.cluster_name} Kubernetes nodes"
+  cidr             = var.network_cidr
+  network_offering = var.network_offering # CKS용 offering이라 CKS가 요구하는 서비스(UserData·방화벽·포트포워딩 등)가 있다
+  zone             = var.zone
 }
 
 resource "cloudstack_kubernetes_cluster" "this" {
@@ -171,13 +185,13 @@ resource "cloudstack_kubernetes_cluster" "this" {
   zone               = var.zone
   kubernetes_version = var.kubernetes_version
   service_offering   = var.service_offering
-  size               = var.worker_count      # worker 수. control-plane은 기본 1개입니다
-  noderootdisksize   = var.node_root_disk_gb # provider 기본값이 8GB라 명시합니다
+  size               = var.worker_count      # worker 수. control-plane은 기본 1개
+  noderootdisksize   = var.node_root_disk_gb # provider 기본값이 8GB라 명시한다
   keypair            = cloudstack_ssh_keypair.cks.name
-  # network_id를 비워 CKS가 isolated network, public IP, 방화벽·포트포워딩 규칙을 만들게 합니다
+  network_id         = cloudstack_network.k8s.id # 위에서 만든 MTU 1450 네트워크를 쓴다
 }
 
-# 클러스터가 Running이 된 뒤 kubeconfig를 읽습니다. 값은 state에 평문으로 저장됩니다.
+# 클러스터가 Running이 된 뒤 kubeconfig를 읽는다. 값은 state에 평문으로 저장된다.
 data "cloudstack_kubernetes_cluster_config" "this" {
   cluster_id = cloudstack_kubernetes_cluster.this.id
 }
@@ -187,6 +201,8 @@ data "cloudstack_kubernetes_cluster_config" "this" {
 
 - **`cluster_name`**: `failure-detector`. 노드(VM) 이름의 앞부분이 됩니다.
 - **`zone`**: `DKU`
+- **`network_offering`**: `DefaultNetworkOfferingforKubernetesService`. 노드 네트워크의 오퍼링 이름입니다.
+- **`network_cidr`**: `192.168.0.0/24`. 노드 네트워크의 주소 범위입니다.
 - **`kubernetes_version`**: `Kubernetes_1.32.5_with_Calico`(CloudStack에 등록된 이름)
 - **`service_offering`**: `Medium`
 - **`worker_count`**: 3
@@ -194,7 +210,7 @@ data "cloudstack_kubernetes_cluster_config" "this" {
 - **`keypair_name`**: `failure-detector-cks`
 - **`ssh_public_key_path`**: `~/.ssh/dku-cks.pub`
 
-**`outputs.tf`의 값**
+**`outputs.tf`의 내용**
 
 ```hcl
 output "api_ip" {
@@ -203,7 +219,7 @@ output "api_ip" {
 
 output "kubeconfig" {
   value     = data.cloudstack_kubernetes_cluster_config.this.config_data
-  sensitive = true # plan·apply 출력에 내용을 보이지 않습니다
+  sensitive = true # plan·apply 출력에 내용을 보이지 않는다
 }
 ```
 
@@ -226,7 +242,7 @@ crash.log
 - **`size`**: worker 노드 수입니다(기본 1). control-plane 수(`control_nodes_size`)는 기본 1을 씁니다.
 - **`noderootdisksize`**: provider 문서에는 기본 20으로 적혀 있지만 0.7.0 소스의 기본값은 8입니다. Online Boutique 이미지와 로그를 담기에 8GB는 작으므로 20을 적습니다.
 - **`keypair`**: 없으면 사용자 키가 노드에 들어가지 않아 SSH로 접속할 수 없습니다. 바꾸면 클러스터를 다시 만들어야 합니다.
-- **`network_id`**: 비우면 CKS가 `DefaultNetworkOfferingforKubernetesService`로 isolated network를 만들고, source NAT public IP에 API 서버(6443)와 노드 SSH(2222부터 노드 수만큼) 규칙을 자동으로 만듭니다. 그래서 public IP, 방화벽, 포트포워딩 리소스를 따로 만들지 않습니다.
+- **`network_id`**: 먼저 만든 `cloudstack_network.k8s`를 넘깁니다. 이 zone의 게스트 네트워크는 1450바이트보다 큰 패킷을 버립니다. CKS가 네트워크를 만들게 하던 예전 방식에서는 MTU가 1500으로 잡혀 kubelet·Calico 연결이 멈췄습니다. 먼저 만든 네트워크는 MTU가 1450이고 DHCP로 노드에 전달되므로 노드에서 따로 고치지 않습니다. public IP와 API 서버(6443)·노드 SSH(2222부터 노드 수만큼) 규칙은 CKS가 이 네트워크 위에 만들므로 해당 리소스를 따로 만들지 않습니다.
 - **쓰지 않는 인자**: `etcd_nodes_size`, `node_offerings`, `node_templates`, `cni_configuration_id`, `cni_config_details`, `as_number`는 CloudStack 4.19의 `createKubernetesCluster` 인자에 없습니다. `docker_registry_*`는 이 CloudStack에서 꺼져 있는 실험 기능입니다. `state`도 적지 않습니다. 노드 장애 실험에서 VM을 멈추면 클러스터 상태가 바뀌는데, 적어 두면 `plan`에 차이가 생깁니다.
 - **방화벽 허용 범위(확인 필요)**: CKS가 만드는 6443·SSH 규칙의 허용 출발지는 생성 뒤 웹 UI의 public IP 방화벽 화면에서 확인합니다. public IP가 학내망 대역이라 학내망과 VPN에서만 닿을 것으로 예상합니다.
 
@@ -247,7 +263,7 @@ terraform -chdir=deploy/cloudstack validate
 terraform -chdir=deploy/cloudstack plan -out=create.tfplan | tee "$OUT/terraform-plan.txt"
 ```
 
-- **만들 것**: `cloudstack_ssh_keypair.cks`, `cloudstack_kubernetes_cluster.this` 2개이고, 바꾸거나 지울 것이 없습니다. kubeconfig data source는 apply 중에 읽는다고 나옵니다.
+- **만들 것**: `cloudstack_ssh_keypair.cks`, `cloudstack_network.k8s`, `cloudstack_kubernetes_cluster.this` 3개이고, 바꾸거나 지울 것이 없습니다. kubeconfig data source는 apply 중에 읽는다고 나옵니다.
 - **값**: `size = 3`, `noderootdisksize = 20`, `service_offering = "Medium"`, `kubernetes_version = "Kubernetes_1.32.5_with_Calico"`입니다.
 - **비밀값**: 저장한 plan 출력에 키 값이 없는지 확인합니다.
 
@@ -360,6 +376,7 @@ for n in "${!PORT[@]}"; do
     stat -fc %T /sys/fs/cgroup
     sudo -n sh -c "command -v tc nsenter crictl ctr systemd-run; modinfo -n sch_netem"
     ip -o link show | cut -d: -f2
+    cat /sys/class/net/eth0/mtu
     df -h /
     timedatectl show -p NTPSynchronized --value
     sudo -n crictl info > /dev/null && echo crictl-ok'
@@ -369,6 +386,7 @@ done | tee "$OUT/node-check.txt"
 - **cgroup**: `cgroup2fs`입니다. Agent는 cgroup v2만 읽으므로, 다른 값(`tmpfs`)이면 컨테이너 CPU·메모리를 수집할 수 없습니다. 미리 대비하지 않고, 이때 진행을 멈추고 12절에 따라 코드 문제로 고칩니다.
 - **도구**: `tc`, `nsenter`, `crictl`, `ctr`, `systemd-run`의 경로와 `sch_netem` 모듈 경로가 나옵니다. 네트워크 지연·노드 장애 실험과 이미지 적재에 씁니다.
 - **인터페이스**: 노드의 실제 인터페이스 이름(예상 `eth0`)과 Calico가 만든 인터페이스(`cali…`, `tunl0`이나 `vxlan.calico`)를 기록합니다. 7절의 `NODE_IFACE_EXCLUDE`와 네트워크 지연·노드 장애 실험 명령의 인터페이스 이름에 씁니다.
+- **MTU**: `eth0`의 MTU가 `1450`입니다.
 - **디스크**: root가 약 20GB입니다. 8GB이면 `noderootdisksize`가 반영되지 않은 것이므로 기록하고 12절의 "넣어 둔 이미지가 사라짐"을 미리 봅니다.
 - **시계**: `NTPSynchronized`가 `yes`입니다. 노드 시계가 어긋나면 주입 시각과 탐지 시각을 비교할 수 없습니다.
 - **권한**: `sudo`가 비밀번호 없이 되고 `crictl`이 런타임에 연결됩니다. 연결되지 않으면 `crictl -r unix:///run/containerd/containerd.sock`처럼 주소를 붙입니다.
@@ -390,43 +408,53 @@ kubectl get pod -n kube-system -l component=kube-controller-manager \
 
 ## 6. 이미지 배포
 
-이미지는 노드에 직접 넣습니다.
+네 구성 요소의 이미지는 GitHub 컨테이너 레지스트리에 있고, `deploy/k8s/` 매니페스트에 그 이름이 적혀 있습니다. 노드가 직접 내려받으므로 8절의 배포 전에 따로 할 일이 없습니다.
 
-- **방법**: `docker save`로 묶은 이미지를 SSH로 노드마다 보내 containerd에 넣습니다(`ctr -n k8s.io images import`). `kind load`와 같은 방식이라 `imagePullPolicy: IfNotPresent`인 매니페스트를 그대로 쓰고, 레지스트리 계정·토큰·`imagePullSecrets`가 필요 없습니다. 노드 4개에 매번 넣어야 하지만 정적 바이너리 + distroless 이미지라 작습니다.
-- **레지스트리를 쓰지 않는 이유**: 공개 레지스트리는 push 토큰이 필요하고, 이미지가 외부에 공개되며, 매니페스트의 이미지 이름이 레지스트리 주소로 바뀝니다. 비공개 레지스트리는 pull 토큰을 Secret으로 넣고 `imagePullSecrets`를 더해야 하며, CKS의 사설 레지스트리 인자는 이 CloudStack에서 꺼져 있습니다.
+- **이미지**: `ghcr.io/yubinmoon/failure-detector/<이름>:v1.0`(`agent`, `collector`, `detector`, `dashboard`, `linux/amd64`)
+- **조건**: 노드에서 외부 인터넷의 `ghcr.io`에 접속할 수 있어야 합니다.
+- **받는 방식**: 매니페스트의 `imagePullPolicy`는 `IfNotPresent`라 노드에 같은 이름의 이미지가 있으면 그것을 쓰고, 없으면 레지스트리에서 받습니다.
+- **외부 이미지**: Online Boutique 이미지와 CPU 부하 실험의 `busybox:1.36`도 노드가 외부 레지스트리에서 직접 받습니다.
 
-**노드에 넣기**
+**직접 빌드할 때 (선택)**
 
-Agent는 모든 노드에 뜨고 나머지 구성 요소도 어느 worker에 뜰지 모르므로 4개 노드 모두에 넣습니다. 태그는 매니페스트에 적힌 값을 그대로 씁니다(kind 문서 기준 `kind-dev`).
+코드를 고쳤거나 레지스트리에서 이미지를 받을 수 없을 때만 따릅니다. 매니페스트에 적힌 이름과 태그로 빌드한 이미지를 `docker save`로 묶고, SSH로 노드마다 보내 containerd에 넣습니다(`ctr -n k8s.io images import`). Agent는 모든 노드에 뜨고 나머지 구성 요소도 어느 worker에 뜰지 모르므로 4개 노드 모두에 넣습니다.
 
 ```sh
-TAG=kind-dev
-for c in agent collector detector dashboard; do
-  docker build --target "$c" -t "failure-detector/$c:$TAG" .
-done
+docker build --target agent -t ghcr.io/yubinmoon/failure-detector/agent:v1.0 .
+docker build --target collector -t ghcr.io/yubinmoon/failure-detector/collector:v1.0 .
+docker build --target detector -t ghcr.io/yubinmoon/failure-detector/detector:v1.0 .
+docker build --target dashboard -t ghcr.io/yubinmoon/failure-detector/dashboard:v1.0 .
 docker save -o "$OUT/images.tar" \
-  failure-detector/agent:$TAG failure-detector/collector:$TAG \
-  failure-detector/detector:$TAG failure-detector/dashboard:$TAG
+  ghcr.io/yubinmoon/failure-detector/agent:v1.0 \
+  ghcr.io/yubinmoon/failure-detector/collector:v1.0 \
+  ghcr.io/yubinmoon/failure-detector/detector:v1.0 \
+  ghcr.io/yubinmoon/failure-detector/dashboard:v1.0
 
-for n in "${!PORT[@]}"; do
-  echo "== $n"
-  nssh "${PORT[$n]}" sudo ctr -n k8s.io images import - < "$OUT/images.tar"
-done
+nssh 2222 sudo ctr -n k8s.io images import - < "$OUT/images.tar"
+nssh 2223 sudo ctr -n k8s.io images import - < "$OUT/images.tar"
+nssh 2224 sudo ctr -n k8s.io images import - < "$OUT/images.tar"
+nssh 2225 sudo ctr -n k8s.io images import - < "$OUT/images.tar"
 
 # 노드마다 같은 이미지가 들어갔는지 IMAGE ID로 확인
-for n in "${!PORT[@]}"; do
-  echo "== $n"
-  nssh "${PORT[$n]}" sudo crictl images | grep failure-detector
-done
+nssh 2222 sudo crictl images | grep failure-detector
+nssh 2223 sudo crictl images | grep failure-detector
+nssh 2224 sudo crictl images | grep failure-detector
+nssh 2225 sudo crictl images | grep failure-detector
 ```
 
 - **통과 기준**: 4개 노드 모두에 이미지 4개가 있고, 같은 이미지의 IMAGE ID가 노드마다 같습니다.
-- **코드를 고친 뒤**: 다시 빌드해 4개 노드에 넣고 `kubectl rollout restart`로 바꿉니다. 한 노드라도 빠지면 그 노드의 Pod만 옛 이미지로 뜨므로 위 확인을 매번 합니다.
-- **외부 이미지**: Online Boutique 이미지와 CPU 부하 실험의 `busybox:1.36`은 노드가 외부 레지스트리에서 직접 받습니다. 학내망에서 외부로 나갈 수 있는지는 Online Boutique를 배포할 때 확인합니다(확인 필요).
+- **이미 배포한 경우**: 아래 명령으로 Pod를 다시 만듭니다. 한 노드라도 빠뜨리면 그 노드의 Pod만 옛 이미지로 뜨므로 위 확인을 매번 합니다.
+
+```sh
+kubectl rollout restart -n monitoring ds/monitoring-agent
+kubectl rollout restart -n monitoring deploy/metrics-collector
+kubectl rollout restart -n monitoring deploy/detection-engine
+kubectl rollout restart -n monitoring deploy/dashboard
+```
 
 **비밀값 처리**
 
-- **레지스트리 토큰 없음**: 필요한 비밀값은 SSH 개인키뿐이고 `~/.ssh`에만 둡니다.
+- **레지스트리 토큰 없음**: 이미지가 공개되어 있어 로그인이나 `imagePullSecrets` 없이 받습니다. 필요한 비밀값은 SSH 개인키뿐이고 `~/.ssh`에만 둡니다.
 - **클러스터 안의 CloudStack 키**: CKS는 CloudStack Kubernetes Provider가 쓰도록 계정에 `<계정 이름>-kubeadmin` 사용자를 만들고 그 API 키를 `kube-system`의 Secret에 넣습니다(CloudStack 4.19 소스 기준). 이 Secret의 내용을 출력하거나 기록 폴더에 저장하지 않습니다.
 
 ## 7. kind와 달라지는 설정
@@ -521,7 +549,7 @@ kubectl get pods -A -o wide > "$OUT/placement.txt"
 
 - **매니페스트**: `deploy/k8s/`는 kind와 같은 파일입니다. 적용 전에 7절의 라벨과 디렉터리가 준비되어 있어야 합니다.
 - **앱 파일**: kind와 같이 공식 매니페스트를 그대로 씁니다.
-- **이미지 받기 실패**: Online Boutique Pod가 `ImagePullBackOff`이면 노드의 외부 접속 문제이므로 12절을 봅니다.
+- **이미지 받기 실패**: Online Boutique나 모니터링 Pod가 `ImagePullBackOff`이면 노드의 외부 접속 문제이므로 12절을 봅니다.
 
 **배포 확인**
 
@@ -805,7 +833,7 @@ kind 문서 [12절](kind-test.md#12-기록-방법)을 따르고 아래만 다릅
 kubectl delete namespace boutique
 kubectl get svc -A | grep LoadBalancer
 
-# 2. 클러스터와 SSH 키 쌍 삭제
+# 2. 클러스터, 노드 네트워크, SSH 키 쌍 삭제
 terraform -chdir=deploy/cloudstack plan -destroy -out=destroy.tfplan
 terraform -chdir=deploy/cloudstack apply destroy.tfplan
 terraform -chdir=deploy/cloudstack state list
@@ -816,12 +844,12 @@ for p in 2222 2223 2224 2225; do ssh-keygen -R "[$API_IP]:$p"; done
 ```
 
 - **LoadBalancer**: `grep` 결과가 비어 있습니다.
-- **삭제 계획**: 지울 리소스가 `cloudstack_kubernetes_cluster.this`, `cloudstack_ssh_keypair.cks` 2개입니다.
+- **삭제 계획**: 지울 리소스가 `cloudstack_kubernetes_cluster.this`, `cloudstack_network.k8s`, `cloudstack_ssh_keypair.cks` 3개입니다.
 - **state**: `state list`의 출력이 비어 있습니다.
 - **CloudStack 확인(웹 UI)**:
   - Kubernetes 클러스터 목록이 비어 있습니다.
   - 인스턴스가 없습니다. 삭제됨(Destroyed) 상태로 남은 VM이 있으면 완전히 지워질(expunge) 때까지 할당량을 쓰는지 봅니다.
-  - 네트워크는 원래 있던 공유 네트워크(`Shared Network`)만 남습니다. CKS가 만든 isolated network도 함께 지워져야 합니다.
+  - 네트워크는 원래 있던 공유 네트워크(`Shared Network`)만 남습니다. Terraform이 만든 `failure-detector-network`는 클러스터 삭제만으로는 지워지지 않으며, 위의 삭제 명령이 함께 지웁니다.
   - 할당된 public IP와 볼륨이 없고, 이 실험의 SSH 키 쌍이 없습니다.
   - 대시보드의 VM·CPU·메모리·저장소 사용량이 생성 전(0)으로 돌아왔습니다.
 - **`kubeadmin` 사용자(확인 필요)**: CKS가 계정에 만든 `<계정 이름>-kubeadmin` 사용자와 그 API 키가 클러스터 삭제 뒤에도 남는지 봅니다. 남으면 지울지 사용자가 정합니다.
@@ -829,7 +857,7 @@ for p in 2222 2223 2224 2225; do ssh-keygen -R "[$API_IP]:$p"; done
 
 ## 12. 문제가 생겼을 때
 
-kind 문서 [13절](kind-test.md#13-문제가-생겼을-때)의 순서(기록 → 코드 문제는 테스트 먼저 → 배포 설정 → 다시 배포)를 따릅니다. 다시 배포할 때는 `kind load docker-image` 대신 6절의 방법으로 4개 노드에 넣습니다. 아래는 학교 클라우드에서만 생기는 문제입니다.
+kind 문서 [13절](kind-test.md#13-문제가-생겼을-때)의 순서(기록 → 코드 문제는 테스트 먼저 → 배포 설정 → 다시 배포)를 따릅니다. 다시 배포할 때는 `kind load docker-image` 대신 6절의 "직접 빌드할 때" 방법으로 4개 노드에 넣습니다. 아래는 학교 클라우드에서만 생기는 문제입니다.
 
 - **VPN이 끊김**: `kubectl`, SSH, port-forward가 함께 멈춥니다. 클러스터 안의 수집과 판정은 계속되므로 이 시스템의 장애가 아닙니다. `dku-vpn` 컨테이너 상태와 `ip route get "$API_IP"`를 확인하고, 실험 중이었다면 그 회차는 버리고 다시 합니다. VPN 컨테이너를 다시 띄우는 일은 사용자가 합니다.
 - **public IP가 VPN 경로 밖**: 5절의 경로가 `tun0`이 아니면 VPN 분할 터널에 그 대역을 더해야 합니다. VPN 설정을 바꾸는 일이므로 사용자가 정합니다.
@@ -839,9 +867,9 @@ kind 문서 [13절](kind-test.md#13-문제가-생겼을-때)의 순서(기록 �
 - **CKS 생성 실패(Alert, Error)**: CKS 문서 기준으로 Alert는 VM은 만들었지만 이후 설정 단계에서 실패한 경우, Error는 VM을 만들지 못했거나 API 서버에 닿지 않는 경우입니다. 웹 UI의 클러스터 상세와 이벤트를 기록한 뒤 4절의 삭제 명령으로 지우고 다시 만듭니다. 같은 오류가 반복되면 관리 서버 로그가 필요하므로 학교 클라우드 관리자에게 문의합니다.
 - **삭제 계획이 kubeconfig 읽기에서 실패**: kubeconfig data source는 클러스터가 Running일 때만 읽힙니다. 클러스터가 Alert나 Error이면 `plan -destroy`에 `-refresh=false`를 붙입니다.
 - **삭제 뒤 자원이 남음**: LoadBalancer가 받은 IP나 규칙 때문에 network 삭제가 실패할 수 있습니다. 웹 UI에서 남은 public IP와 network를 확인해 사용자가 정리하고, 지워지지 않으면 관리자에게 문의합니다.
-- **노드가 외부에 닿지 않음**: Online Boutique나 busybox Pod가 `ImagePullBackOff`이면 `nssh <포트> curl -sI https://us-central1-docker.pkg.dev/v2/`로 노드의 외부 접속을 확인합니다. 막혀 있으면 관리자에게 문의하거나, 그 이미지도 6절 방법으로 노드에 넣습니다.
+- **노드가 외부에 닿지 않음**: 모니터링, Online Boutique, busybox Pod가 `ImagePullBackOff`이면 `nssh <포트> curl -sI https://ghcr.io/v2/`(Online Boutique는 `https://us-central1-docker.pkg.dev/v2/`)로 노드의 외부 접속을 확인합니다. 막혀 있으면 관리자에게 문의하거나, 그 이미지도 6절 방법으로 노드에 넣습니다.
 - **Collector가 뜨지 않음(`local` 볼륨)**: PVC가 Pending이면 PV 파일을 적용했는지, `$COLLECTOR_NODE`에 라벨이 있는지 봅니다. Pod가 `ContainerCreating`에서 멈추면 노드에 디렉터리가 없는 것입니다. 시작하자마자 DB를 열지 못해 종료하면 `nssh "${PORT[$COLLECTOR_NODE]}" sudo ls -ld /var/lib/failure-detector`로 소유자가 65532인지 봅니다.
-- **넣어 둔 이미지가 사라짐**: 디스크 사용률이 kubelet의 이미지 정리 기준(기본 85%)을 넘으면 쓰지 않는 이미지가 지워집니다. 그 뒤 Pod를 다시 만들면 `failure-detector/…` 이미지를 레지스트리에서 받으려다 실패합니다. `df -h /`를 보고 6절로 다시 넣습니다.
+- **넣어 둔 이미지가 사라짐**: 디스크 사용률이 kubelet의 이미지 정리 기준(기본 85%)을 넘으면 직접 빌드해 넣은 이미지라도 쓰지 않는 것은 지워집니다. 그 뒤 Pod를 다시 만들면 같은 이름의 레지스트리 이미지를 받아 고친 코드가 빠집니다. `df -h /`를 보고 6절로 다시 넣습니다.
 - **노드 장애 실험 뒤 노드가 돌아오지 않음**: VM은 Running인데 노드가 NotReady이면 `nssh "$TP" sudo systemctl status kubelet containerd`로 확인합니다. 클러스터를 Terraform으로 다시 만드는 것은 마지막 수단이며, 그 회차 기록에 원인과 걸린 시간을 남깁니다.
 - **SSH 접속 실패**: 웹 UI의 public IP 포트포워딩·방화벽 규칙에 2222~2225가 있는지, 클러스터에 키 쌍이 지정되었는지 봅니다. 키 쌍은 클러스터를 만들 때만 넣을 수 있으므로 빠졌다면 클러스터를 다시 만들어야 합니다.
 
