@@ -476,7 +476,7 @@ nssh "${PORT[$COLLECTOR_NODE]}" sudo install -d -o 65532 -g 65532 -m 700 /var/li
 **cgroup과 Agent 권한**
 
 - **cgroup**: 5절에서 `cgroup2fs`인지 봅니다. 경로(`kubepods.slice/…`)는 Agent가 탐색하므로 설정이 필요 없고, kind 7.2절의 누락 사유에 `MISSING_REASON_CGROUP_NOT_FOUND`가 없는지로 확인합니다. 문제가 나오면 그때 Agent를 고칩니다.
-- **Agent 권한**: kind에서 정한 `hostPID`와 capability를 그대로 씁니다. CKS 노드는 CloudStack SystemVM 템플릿(Debian 계열)으로 만들어져 kind 노드와 보안 설정(AppArmor 등)이 다를 수 있습니다. 누락 사유에 `MISSING_SOURCE_POD_NETNS`나 `MISSING_REASON_READ_ERROR`가 나오면 Agent 로그와 함께 기록하고 필요한 capability만 더합니다.
+- **Agent 권한**: `deploy/k8s/agent.yaml`의 `hostPID`와 capability를 그대로 씁니다. 매니페스트는 capability를 모두 뺀 뒤 [서비스 토폴로지](../components/bonus-topology.md)의 소켓 읽기에 필요한 `SYS_ADMIN`, `SYS_PTRACE`만 더합니다. CKS 노드는 CloudStack SystemVM 템플릿(Debian 계열)으로 만들어져 kind 노드와 보안 설정(AppArmor 등)이 다를 수 있습니다. 누락 사유에 `MISSING_SOURCE_POD_NETNS`나 `MISSING_REASON_READ_ERROR`가 나오면(연결 보고의 `connections` 사유 포함) Agent 로그(`pod sockets read failed` 포함)와 함께 기록하고 필요한 capability만 더합니다.
 
 **control-plane toleration**
 
