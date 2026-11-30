@@ -20,6 +20,20 @@ resource "cloudstack_ssh_keypair" "cks" {
   public_key = file(pathexpand(var.ssh_public_key_path))
 }
 
+# 노드가 쓸 Isolated 네트워크를 클러스터보다 먼저 만든다.
+# 이유: 이 zone의 게스트 네트워크는 1450바이트보다 큰 패킷을 버린다(MTU 1450).
+#   - CKS가 네트워크를 직접 만들면 MTU가 1500으로 잡혀, 노드가 큰 패킷을 보내다 kubelet·Calico 연결이 멈췄다.
+#   - createNetwork API로 만든 네트워크는 zone 상한인 1450을 MTU로 갖고,
+#     가상 라우터 DHCP가 노드에 MTU 1450을 알려 주므로 노드에서 따로 MTU를 고칠 필요가 없다.
+# 공인 IP, 방화벽·포트포워딩 규칙은 이 네트워크 위에 CKS가 만든다.
+resource "cloudstack_network" "k8s" {
+  name             = "${var.cluster_name}-network"
+  display_text     = "${var.cluster_name} Kubernetes nodes"
+  cidr             = var.network_cidr
+  network_offering = var.network_offering # CKS용 offering이라 CKS가 요구하는 서비스(UserData·방화벽·포트포워딩 등)가 있다
+  zone             = var.zone
+}
+
 resource "cloudstack_kubernetes_cluster" "this" {
   name               = var.cluster_name
   zone               = var.zone
@@ -28,7 +42,7 @@ resource "cloudstack_kubernetes_cluster" "this" {
   size               = var.worker_count      # worker 수. control-plane은 기본 1개
   noderootdisksize   = var.node_root_disk_gb # provider 기본값이 8GB라 명시한다
   keypair            = cloudstack_ssh_keypair.cks.name
-  # network_id를 비워 CKS가 isolated network, public IP, 방화벽·포트포워딩 규칙을 만들게 한다
+  network_id         = cloudstack_network.k8s.id # 위에서 만든 MTU 1450 네트워크를 쓴다
 }
 
 # 클러스터가 Running이 된 뒤 kubeconfig를 읽는다. 값은 state에 평문으로 저장된다.

@@ -10,6 +10,18 @@ variable "zone" {
   default     = "DKU"
 }
 
+variable "network_offering" {
+  description = "노드 네트워크의 네트워크 오퍼링 이름(Isolated, CKS용)"
+  type        = string
+  default     = "DefaultNetworkOfferingforKubernetesService"
+}
+
+variable "network_cidr" {
+  description = "노드 네트워크의 주소 범위. CKS가 네트워크를 만들 때와 같은 값이다."
+  type        = string
+  default     = "192.168.0.0/24"
+}
+
 variable "kubernetes_version" {
   description = "CloudStack에 등록된 CKS 버전 이름"
   type        = string
