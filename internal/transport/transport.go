@@ -1,8 +1,9 @@
-// Package transport는 보고를 크기가 정해진 큐에 보관해 Collector로 보내고 Heartbeat를 전송한다.
+// Package transport는 보고를 크기가 정해진 큐에 보관해 Collector로 보내고 Heartbeat와 연결 보고를 전송한다.
 package transport
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -49,12 +50,13 @@ func Dial(cfg config.Config) (*grpc.ClientConn, error) {
 
 // Sender는 아직 보내지 못한 보고를 큐에 두고 Collector로 보낸다.
 //
-// 큐(queue, nextSeq)는 수집 루프 고루틴 하나만 만진다(Enqueue, Flush).
+// 큐(queue, nextSeq)는 수집 루프 고루틴 하나만 만진다(Enqueue, Flush, SendConnections).
 // 실패 수와 버린 수는 Heartbeat 고루틴도 읽으므로 atomic으로 센다.
 type Sender struct {
-	client pb.CollectorClient
-	cfg    config.Config
-	id     Identity
+	client   pb.CollectorClient
+	topology pb.TopologyClient // 연결 보고용. 큐에 넣지 않고 한 번만 보낸다
+	cfg      config.Config
+	id       Identity
 
 	queue   []*pb.Report // 순번 오름차순
 	nextSeq uint64
@@ -63,8 +65,9 @@ type Sender struct {
 	dropped  atomic.Uint64 // 큐 초과나 다시 보내도 실패할 오류로 버린 보고 수(누적)
 }
 
-func NewSender(client pb.CollectorClient, cfg config.Config, id Identity) *Sender {
-	return &Sender{client: client, cfg: cfg, id: id}
+// NewSender는 같은 Collector 연결(conn)로 기본 보고·Heartbeat용 클라이언트와 연결 보고용 클라이언트를 만든다.
+func NewSender(conn grpc.ClientConnInterface, cfg config.Config, id Identity) *Sender {
+	return &Sender{client: pb.NewCollectorClient(conn), topology: pb.NewTopologyClient(conn), cfg: cfg, id: id}
 }
 
 // Enqueue는 r.Seq를 매기고 큐 끝에 넣는다. 큐가 가득 차면 가장 오래된 보고를 버린다.
@@ -104,6 +107,26 @@ func (s *Sender) Flush() {
 		s.dropped.Add(uint64(n))
 		s.queue = s.queue[n:]
 	}
+}
+
+// ErrReportsQueued는 기본 보고가 큐에 남아 있어 연결 보고를 보내지 않았다는 뜻이다.
+var ErrReportsQueued = errors.New("reports still queued, connection report skipped")
+
+// SendConnections는 연결 보고 1건을 한 번만 보낸다. 수집 주기마다 Flush 뒤에 부른다.
+// 보내지 못한 연결 보고는 큐에 넣거나 다시 보내지 않고 버린다(호출하는 쪽은 돌려받은 오류를 로그로만 남긴다).
+// 연결 지도는 화면 표시용이라 지난 구간을 채울 필요가 없기 때문이다.
+//   - 기본 보고가 큐에 남아 있으면(Collector가 응답하지 않아 Flush가 멈췄으면) 보내지 않고 ErrReportsQueued를 돌려준다.
+//     Collector가 응답하지 않을 때 한 주기에 제한 시간을 두 번 기다리지 않게 하기 위해서다.
+//   - 실패(새 서비스가 없는 이전 Collector의 Unimplemented 포함)는 실패 수(failures)에 더하지 않는다.
+//     이 값은 Heartbeat의 send_failures로 대시보드에 보이므로, 섞이면 기본 보고가 잘 가는데도 실패가 늘어 보인다.
+func (s *Sender) SendConnections(cr *pb.ConnectionReport) error {
+	if len(s.queue) > 0 {
+		return ErrReportsQueued
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.CollectorTimeout)
+	defer cancel()
+	_, err := s.topology.ReportConnections(ctx, cr)
+	return err
 }
 
 // RunHeartbeat은 Heartbeat 루프다. 수집 루프와 따로 도는 고루틴에서 실행한다.

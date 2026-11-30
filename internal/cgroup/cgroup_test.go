@@ -208,3 +208,40 @@ func TestPodPID(t *testing.T) {
 		t.Errorf("없는 Pod 디렉터리: err = %v, want ErrNotFound", err)
 	}
 }
+
+// ContainerPID는 pause(sandbox) scope가 아니라 Kubernetes가 알려 준 컨테이너 ID의 scope에서 PID를 찾는다.
+func TestContainerPID(t *testing.T) {
+	const (
+		pause   = "cri-containerd-0a0b0c.scope" // 이름순으로 앱 컨테이너보다 앞에 온다
+		app     = "cri-containerd-" + cidA + ".scope"
+		sidecar = "cri-containerd-" + cidB + ".scope"
+	)
+	tests := []struct {
+		name  string
+		procs map[string]string // scope 이름 → cgroup.procs 내용
+		ids   []string
+		want  int // 0이면 ErrNotFound
+	}{
+		{"pause가 이름순 앞이어도 앱 컨테이너 PID", map[string]string{pause: "10\n", app: "20\n"}, []string{cidA}, 20},
+		{"앞 컨테이너 cgroup이 없으면 다음 컨테이너", map[string]string{pause: "10\n", sidecar: "30\n"}, []string{cidA, cidB}, 30},
+		{"앞 컨테이너에 PID가 없으면 다음 컨테이너", map[string]string{pause: "10\n", app: "0\n", sidecar: "30\n"}, []string{cidA, cidB}, 30},
+		{"ID가 빈 컨테이너(시작 전)는 건너뜀", map[string]string{pause: "10\n", app: "20\n"}, []string{"", cidA}, 20},
+		{"앱 컨테이너에 PID가 없어도 pause를 쓰지 않음", map[string]string{pause: "10\n", app: ""}, []string{cidA}, 0},
+		{"컨테이너 ID 없음", map[string]string{pause: "10\n"}, nil, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			podDir := t.TempDir()
+			for scope, content := range tt.procs {
+				write(t, podDir, scope+"/cgroup.procs", content)
+			}
+			got, err := ContainerPID(podDir, tt.ids)
+			if got != tt.want || errors.Is(err, ErrNotFound) != (tt.want == 0) {
+				t.Errorf("got %d, %v, want %d", got, err, tt.want)
+			}
+		})
+	}
+	if _, err := ContainerPID(filepath.Join(t.TempDir(), "none"), []string{cidA}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("없는 Pod 디렉터리: err = %v, want ErrNotFound", err)
+	}
+}

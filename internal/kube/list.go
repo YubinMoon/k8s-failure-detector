@@ -1,4 +1,4 @@
-// Package kube는 Kubernetes API에서 자기 노드의 Pod와 다른 Agent Pod 목록을 얻는다.
+// Package kube는 Kubernetes API에서 자기 노드의 Pod, 다른 Agent Pod, 연결 상대 이름에 쓸 전체 Pod·Service 목록을 얻는다.
 package kube
 
 import (
@@ -38,6 +38,26 @@ func AgentPods(ctx context.Context, client kubernetes.Interface, namespace, sele
 		return nil, err
 	}
 	return sorted(list.Items), nil
+}
+
+// AllPods는 모든 namespace·모든 노드의 Pod를 namespace/이름 순으로 돌려준다.
+// 연결 보고에서 상대 Pod IP에 이름을 붙이는 데 쓴다.
+func AllPods(ctx context.Context, client kubernetes.Interface) ([]*corev1.Pod, error) {
+	list, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return sorted(list.Items), nil
+}
+
+// Services는 모든 namespace의 Service를 돌려준다.
+// 연결 보고에서 상대 Service ClusterIP:포트에 이름을 붙이는 데 쓴다.
+func Services(ctx context.Context, client kubernetes.Interface) ([]corev1.Service, error) {
+	list, err := client.CoreV1().Services("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
 }
 
 // sorted는 Pod 목록을 포인터 목록으로 바꿔 namespace/이름 순으로 정렬한다.

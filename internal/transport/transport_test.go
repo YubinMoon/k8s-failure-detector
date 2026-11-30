@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"reflect"
 	"sync"
@@ -66,6 +67,31 @@ func (f *fake) Heartbeat(_ context.Context, h *pb.Heartbeat) (*pb.Ack, error) {
 	return &pb.Ack{}, nil
 }
 
+// fakeTopology는 연결 보고를 받는 가짜 Collector다. err가 nil이 아니면 그 오류로 답한다.
+type fakeTopology struct {
+	pb.UnimplementedTopologyServer
+	err error
+
+	mu  sync.Mutex
+	got []string // 받은 연결 보고의 agent_id(테스트에서 보고마다 다른 값을 넣는다)
+}
+
+func (f *fakeTopology) ReportConnections(_ context.Context, r *pb.ConnectionReport) (*pb.Ack, error) {
+	f.mu.Lock()
+	f.got = append(f.got, r.AgentId)
+	f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.Ack{}, nil
+}
+
+func (f *fakeTopology) received() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.got...)
+}
+
 func (f *fake) snapshot() (attempts, accepted [][]uint64, hbs []*pb.Heartbeat) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -82,9 +108,18 @@ func testConfig() config.Config {
 
 func newSender(t *testing.T, f *fake, cfg config.Config) *Sender {
 	t.Helper()
+	return newSenderWith(t, f, nil, cfg)
+}
+
+// newSenderWith는 topo가 nil이면 연결 보고 서비스가 없는(이전 버전) Collector에 연결한다.
+func newSenderWith(t *testing.T, f *fake, topo *fakeTopology, cfg config.Config) *Sender {
+	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
 	pb.RegisterCollectorServer(srv, f)
+	if topo != nil {
+		pb.RegisterTopologyServer(srv, topo)
+	}
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	conn, err := grpc.NewClient("passthrough:///bufconn",
@@ -94,7 +129,7 @@ func newSender(t *testing.T, f *fake, cfg config.Config) *Sender {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return NewSender(pb.NewCollectorClient(conn), cfg, Identity{AgentID: "agent-a", Node: "node-a", StartedAt: startedAt})
+	return NewSender(conn, cfg, Identity{AgentID: "agent-a", Node: "node-a", StartedAt: startedAt})
 }
 
 func enqueue(s *Sender, n int) {
@@ -281,6 +316,85 @@ func TestHeartbeatCarriesReportFailures(t *testing.T) {
 	if _, _, hbs := f.snapshot(); hbs[0].SendFailures != 1 {
 		t.Errorf("send_failures = %d, want 1", hbs[0].SendFailures)
 	}
+}
+
+// 연결 보고는 기본 보고(Flush) 뒤에 한 번만 보내고, 실패하면 버린다.
+func TestSendConnections(t *testing.T) {
+	report := func(id string) *pb.ConnectionReport { return &pb.ConnectionReport{AgentId: id} }
+
+	t.Run("기본 보고를 보낸 뒤 한 번 보냄", func(t *testing.T) {
+		topo := &fakeTopology{}
+		s := newSenderWith(t, &fake{}, topo, testConfig())
+		enqueue(s, 1)
+		s.Flush()
+		if err := s.SendConnections(report("c0")); err != nil {
+			t.Errorf("err = %v", err)
+		}
+		if got := topo.received(); !reflect.DeepEqual(got, []string{"c0"}) {
+			t.Errorf("received = %v, want [c0]", got)
+		}
+	})
+
+	t.Run("실패하면 다시 보내지 않고 send_failures도 늘지 않음", func(t *testing.T) {
+		topo := &fakeTopology{err: status.Error(codes.Unavailable, "down")}
+		s := newSenderWith(t, &fake{}, topo, testConfig())
+		for _, id := range []string{"c0", "c1"} { // 수집 주기 두 번
+			enqueue(s, 1)
+			s.Flush()
+			if err := s.SendConnections(report(id)); status.Code(err) != codes.Unavailable {
+				t.Errorf("%s: code = %v, want Unavailable", id, status.Code(err))
+			}
+		}
+		if got := topo.received(); !reflect.DeepEqual(got, []string{"c0", "c1"}) {
+			t.Errorf("received = %v, want [c0 c1] (실패한 c0를 다시 보내지 않음)", got)
+		}
+		if failures, dropped, queued := counters(s); failures != 0 || dropped != 0 || queued != 0 {
+			t.Errorf("failures, dropped, queued = %d, %d, %d, want 0, 0, 0", failures, dropped, queued)
+		}
+	})
+
+	t.Run("기본 보고가 큐에 남아 있으면 보내지 않음", func(t *testing.T) {
+		topo := &fakeTopology{}
+		s := newSenderWith(t, &fake{report: failFirst(1, codes.Unavailable)}, topo, testConfig())
+		enqueue(s, 1)
+		s.Flush() // Unavailable: 보고가 큐에 남는다
+		if err := s.SendConnections(report("c0")); !errors.Is(err, ErrReportsQueued) {
+			t.Errorf("err = %v, want ErrReportsQueued", err)
+		}
+		enqueue(s, 1)
+		s.Flush() // 이번에는 성공해 큐가 빈다
+		if err := s.SendConnections(report("c1")); err != nil {
+			t.Errorf("err = %v", err)
+		}
+		if got := topo.received(); !reflect.DeepEqual(got, []string{"c1"}) {
+			t.Errorf("received = %v, want [c1] (c0는 버림)", got)
+		}
+		if failures, _, _ := counters(s); failures != 1 { // 기본 보고 실패 1번만
+			t.Errorf("failures = %d, want 1", failures)
+		}
+	})
+
+	t.Run("Unimplemented에도 기본 보고와 Heartbeat는 그대로", func(t *testing.T) {
+		f := &fake{}
+		s := newSenderWith(t, f, nil, testConfig()) // 연결 보고 서비스가 없는 Collector
+		for _, id := range []string{"c0", "c1"} {
+			enqueue(s, 1)
+			s.Flush()
+			if err := s.SendConnections(report(id)); status.Code(err) != codes.Unimplemented {
+				t.Errorf("%s: code = %v, want Unimplemented", id, status.Code(err))
+			}
+		}
+		run(t, s.RunHeartbeat)
+		eventually(t, "Heartbeat 1건", func() bool { _, _, hbs := f.snapshot(); return len(hbs) >= 1 })
+
+		_, accepted, hbs := f.snapshot()
+		if !reflect.DeepEqual(accepted, [][]uint64{{0}, {1}}) {
+			t.Errorf("accepted = %v, want [[0] [1]]", accepted)
+		}
+		if hbs[0].SendFailures != 0 || hbs[0].DroppedReports != 0 {
+			t.Errorf("heartbeat send_failures, dropped = %d, %d, want 0, 0", hbs[0].SendFailures, hbs[0].DroppedReports)
+		}
+	})
 }
 
 // 연결할 수 없는 주소로의 RPC는 연결을 기다리지 않고 Unavailable로 끝나야 한다.

@@ -90,26 +90,55 @@ func MemoryCurrent(containerDir string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
 }
 
-// PodPID는 podDir 바로 아래 cgroup들의 cgroup.procs에서 0보다 큰 PID 하나를 돌려준다.
+// PodPID는 podDir 바로 아래 cgroup들(이름순)의 cgroup.procs에서 0보다 큰 PID 하나를 돌려준다.
 // Pod 디렉터리 자체의 cgroup.procs는 비어 있어 읽지 않는다.
+// pause(sandbox) 프로세스가 나올 수 있다. Pod 네트워크 통계(/proc/<PID>/net/dev)는 그래도 읽히므로 그대로 쓴다.
 func PodPID(podDir string) (int, error) {
 	dirs, err := subdirs(podDir)
 	if err != nil {
 		return 0, err
 	}
 	for _, dir := range dirs {
-		data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
-		if err != nil {
-			continue // 그 사이 끝난 컨테이너. 다른 컨테이너에서 찾는다
+		if pid, err := firstPID(dir); err == nil {
+			return pid, nil
 		}
-		for _, f := range strings.Fields(string(data)) {
-			// 0은 다른 PID namespace의 프로세스라 /proc에서 찾을 수 없다
-			if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
-				return pid, nil
-			}
-		}
+		// 그 사이 끝난 컨테이너이거나 PID가 없다. 다른 컨테이너에서 찾는다
 	}
 	return 0, fmt.Errorf("%w: no pid under %s", ErrNotFound, podDir)
+}
+
+// ContainerPID는 containerIDs(Kubernetes가 알려 준 컨테이너 ID) 순서대로 podDir 아래 그 컨테이너의 cgroup을 찾아,
+// 0보다 큰 PID 하나를 돌려준다. ID가 비었거나 cgroup·PID가 없는 컨테이너는 건너뛴다.
+//
+// PodPID와 달리 pause(sandbox) 프로세스를 고르지 않는다. containerd 노드에서 pause는 AppArmor 프로필 없이(unconfined)
+// 돌고, cri-containerd.apparmor.d 프로필로 도는 Agent는 같은 프로필 프로세스의 /proc/<PID>/ns/net만 열 수 있다.
+// 같은 Pod의 컨테이너는 네트워크 namespace를 같이 쓰므로 어느 앱 컨테이너 PID든 결과가 같다.
+func ContainerPID(podDir string, containerIDs []string) (int, error) {
+	for _, id := range containerIDs {
+		dir, err := ContainerDir(podDir, id)
+		if err != nil {
+			continue // 시작 전이거나 끝난 컨테이너
+		}
+		if pid, err := firstPID(dir); err == nil {
+			return pid, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no container pid under %s", ErrNotFound, podDir)
+}
+
+// firstPID는 dir의 cgroup.procs에서 0보다 큰 첫 PID를 돌려준다.
+func firstPID(dir string) (int, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil {
+		return 0, wrap(err)
+	}
+	for _, f := range strings.Fields(string(data)) {
+		// 0은 다른 PID namespace의 프로세스라 /proc에서 찾을 수 없다
+		if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
+			return pid, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no pid in %s", ErrNotFound, dir)
 }
 
 // subdirs는 dir 바로 아래 디렉터리 경로를 이름 순으로 돌려준다.
