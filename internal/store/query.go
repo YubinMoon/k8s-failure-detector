@@ -48,7 +48,7 @@ func (s *Store) Query(ctx context.Context, from time.Time, to *time.Time) (*detp
 	if err != nil {
 		return nil, err
 	}
-	missing, err := queryMissing(ctx, tx, obsCond, obsArgs)
+	missing, err := queryMissing(ctx, tx, "missing", obsCond, obsArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -378,13 +378,13 @@ func queryNodeProbes(ctx context.Context, tx *sql.Tx, cond string, args []any) (
 	return out, nil
 }
 
-func queryMissing(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*detpb.MissingRow, error) {
-	query := `SELECT observed_at, node, source, target, field, reason
-		FROM missing ` + cond
+// queryMissing은 table("missing" 또는 "connection_missing")의 누락 기록을 읽는다.
+func queryMissing(ctx context.Context, tx *sql.Tx, table, cond string, args []any) ([]*detpb.MissingRow, error) {
+	query := "SELECT observed_at, node, source, target, field, reason FROM " + table + " " + cond
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query missing: %w", err)
+		return nil, fmt.Errorf("query %s: %w", table, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -396,7 +396,7 @@ func queryMissing(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*
 			source, reason      int64
 		)
 		if err := rows.Scan(&obsNS, &node, &source, &target, &field, &reason); err != nil {
-			return nil, fmt.Errorf("query missing: %w", err)
+			return nil, fmt.Errorf("query %s: %w", table, err)
 		}
 		out = append(out, &detpb.MissingRow{
 			ObservedAt: nsToTimestamp(obsNS),
@@ -408,10 +408,10 @@ func queryMissing(ctx context.Context, tx *sql.Tx, cond string, args []any) ([]*
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("query missing: %w", err)
+		return nil, fmt.Errorf("query %s: %w", table, err)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("query missing: %w", err)
+		return nil, fmt.Errorf("query %s: %w", table, err)
 	}
 	return out, nil
 }

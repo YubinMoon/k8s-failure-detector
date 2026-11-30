@@ -15,25 +15,33 @@ import (
 	detpb "github.com/YubinMoon/k8s-failure-detector/proto/detection"
 )
 
-// agent.Collector와 detection.Collector 모두 이름이 같은 UnimplementedCollectorServer를
-// 가지고 있어 Server에 둘 다 직접 임베딩하면 이름 충돌이 난다.
-// 한쪽을 별도 구조체로 한 번 감싸서 두 서비스의 기본 메서드를 함께 물려받는다.
+// agent와 detection 패키지에는 서비스 이름(Collector, Topology)이 같아서 Unimplemented...Server
+// 타입 이름도 같다. Server에 둘 다 직접 임베딩하면 이름 충돌이 나므로,
+// detection 쪽을 별도 구조체로 한 번 감싸서 두 패키지의 기본 메서드를 함께 물려받는다.
 type unimplementedDetection struct {
 	detpb.UnimplementedCollectorServer
 }
 
-// Server는 agent.Collector와 detection.Collector 두 gRPC 서비스를 함께 구현한다.
+type unimplementedDetectionTopology struct {
+	detpb.UnimplementedTopologyServer
+}
+
+// Server는 agent·detection의 Collector, Topology 네 gRPC 서비스를 함께 구현한다.
 type Server struct {
 	pb.UnimplementedCollectorServer
 	unimplementedDetection
+	pb.UnimplementedTopologyServer
+	unimplementedDetectionTopology
 	store *store.Store
 	now   func() time.Time // 테스트에서 가짜 시계를 주입할 수 있도록 함수로 받는다.
 }
 
-// 컴파일 시점에 Server가 두 gRPC 인터페이스 메서드를 모두 구현했는지 검사한다.
+// 컴파일 시점에 Server가 네 gRPC 인터페이스 메서드를 모두 구현했는지 검사한다.
 var (
 	_ pb.CollectorServer    = (*Server)(nil)
 	_ detpb.CollectorServer = (*Server)(nil)
+	_ pb.TopologyServer     = (*Server)(nil)
+	_ detpb.TopologyServer  = (*Server)(nil)
 )
 
 // NewServer는 저장소 st를 사용하는 Collector gRPC 서버를 만든다.
@@ -91,27 +99,12 @@ func (s *Server) Heartbeat(ctx context.Context, req *pb.Heartbeat) (*pb.Ack, err
 // to가 nil이면 from 이후 끝 제한 없이 조회한다.
 // 요청 범위나 시각이 잘못되면 InvalidArgument를, DB 조회에 실패하면 Unavailable을 반환한다.
 func (s *Server) Query(ctx context.Context, req *detpb.QueryRequest) (*detpb.QueryResponse, error) {
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if err := validateTimestamp("from", req.From); err != nil {
+	from, to, err := parseQueryRange(req)
+	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	from := req.From.AsTime().UTC()
 
-	var toPtr *time.Time
-	if req.To != nil {
-		if err := validateTimestamp("to", req.To); err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-		to := req.To.AsTime().UTC()
-		if !from.Before(to) {
-			return nil, status.Error(codes.InvalidArgument, "from must be before to")
-		}
-		toPtr = &to
-	}
-
-	resp, err := s.store.Query(ctx, from, toPtr)
+	resp, err := s.store.Query(ctx, from, to)
 	if err != nil {
 		slog.Error("query store failed", "err", err)
 		return nil, status.Error(codes.Unavailable, "failed to query store")

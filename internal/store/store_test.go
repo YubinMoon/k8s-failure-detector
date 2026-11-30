@@ -27,6 +27,9 @@ var allTables = []string{
 	"node_probes",
 	"missing",
 	"heartbeats",
+	"connection_reports",
+	"connections",
+	"connection_missing",
 }
 
 func openTestStore(t *testing.T) (*Store, string) {
@@ -292,6 +295,10 @@ func TestSchemaTablesAndIndexes(t *testing.T) {
 		"node_probes": "observed_at",
 		"missing":     "observed_at",
 		"heartbeats":  "received_at",
+
+		"connection_reports": "observed_at",
+		"connections":        "observed_at",
+		"connection_missing": "observed_at",
 	}
 
 	for tbl, col := range wantTimeCol {

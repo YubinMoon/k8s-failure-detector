@@ -31,6 +31,9 @@ var retentionTables = []struct {
 	{"node_probes", "observed_at"},
 	{"missing", "observed_at"},
 	{"heartbeats", "received_at"},
+	{"connection_reports", "observed_at"},
+	{"connections", "observed_at"},
+	{"connection_missing", "observed_at"},
 }
 
 // Open은 path의 SQLite 데이터베이스를 연결 1개로 열고 테이블과 색인을 초기화한다.
@@ -149,7 +152,7 @@ func insertReportTx(ctx context.Context, tx *sql.Tx, r *pb.Report, receivedNS in
 	if err := insertNodeProbesTx(ctx, tx, obsNS, r.Node, r.NodeProbes); err != nil {
 		return err
 	}
-	return insertMissingTx(ctx, tx, obsNS, r.Node, r.Missing)
+	return insertMissingTx(ctx, tx, "missing", obsNS, r.Node, r.Missing)
 }
 
 func insertInterfacesTx(ctx context.Context, tx *sql.Tx, obsNS int64, node string, ifaces []*pb.InterfaceMetrics) error {
@@ -261,16 +264,16 @@ func insertNodeProbesTx(ctx context.Context, tx *sql.Tx, obsNS int64, node strin
 	return nil
 }
 
-func insertMissingTx(ctx context.Context, tx *sql.Tx, obsNS int64, node string, missing []*pb.Missing) error {
+// insertMissingTx는 누락 기록을 table에 넣는다.
+// table은 열 구성이 같은 "missing" 또는 "connection_missing"이며, 코드에 적은 상수만 넘긴다.
+func insertMissingTx(ctx context.Context, tx *sql.Tx, table string, obsNS int64, node string, missing []*pb.Missing) error {
+	query := "INSERT INTO " + table + " (observed_at, node, source, target, field, reason) VALUES (?, ?, ?, ?, ?, ?)"
 	for _, m := range missing {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO missing (
-				observed_at, node, source, target, field, reason
-			) VALUES (?, ?, ?, ?, ?, ?)`,
+		_, err := tx.ExecContext(ctx, query,
 			obsNS, node, int64(m.Source), m.Target, m.Field, int64(m.Reason),
 		)
 		if err != nil {
-			return fmt.Errorf("insert missing %q/%q: %w", m.Target, m.Field, err)
+			return fmt.Errorf("insert %s %q/%q: %w", table, m.Target, m.Field, err)
 		}
 	}
 	return nil
@@ -306,8 +309,8 @@ func (s *Store) SaveHeartbeat(ctx context.Context, hb *pb.Heartbeat, receivedAt 
 	return nil
 }
 
-// DeleteExpired는 cutoff 이전 행을 8개 테이블에서 하나의 트랜잭션으로 삭제한다.
-// 보고 계열 7개 표는 observed_at을, heartbeats만 received_at을 기준 시각으로 사용한다.
+// DeleteExpired는 cutoff 이전 행을 retentionTables의 모든 테이블에서 하나의 트랜잭션으로 삭제한다.
+// heartbeats만 received_at을, 나머지 표는 observed_at을 기준 시각으로 사용한다.
 func (s *Store) DeleteExpired(ctx context.Context, cutoff time.Time) error {
 	cutoffNS := cutoff.UTC().UnixNano()
 

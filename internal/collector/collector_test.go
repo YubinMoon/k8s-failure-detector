@@ -33,6 +33,10 @@ type testEnv struct {
 	agent  pb.CollectorClient
 	det    detpb.CollectorClient
 	clock  *atomic.Int64
+
+	// 서비스 연결 지도용 클라이언트
+	agentTopo pb.TopologyClient
+	detTopo   detpb.TopologyClient
 }
 
 // newTestEnv는 임시 SQLite 저장소와 bufconn(메모리 내 gRPC 연결)을 묶어 테스트용 서버·클라이언트 환경을 만든다.
@@ -55,6 +59,8 @@ func newTestEnv(t *testing.T, initialNow time.Time) *testEnv {
 	gs := grpc.NewServer()
 	pb.RegisterCollectorServer(gs, srv)
 	detpb.RegisterCollectorServer(gs, srv)
+	pb.RegisterTopologyServer(gs, srv)
+	detpb.RegisterTopologyServer(gs, srv)
 
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(gs.Stop)
@@ -76,6 +82,9 @@ func newTestEnv(t *testing.T, initialNow time.Time) *testEnv {
 		agent:  pb.NewCollectorClient(conn),
 		det:    detpb.NewCollectorClient(conn),
 		clock:  &clock,
+
+		agentTopo: pb.NewTopologyClient(conn),
+		detTopo:   detpb.NewTopologyClient(conn),
 	}
 }
 

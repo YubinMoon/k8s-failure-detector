@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/YubinMoon/k8s-failure-detector/proto/agent"
+	detpb "github.com/YubinMoon/k8s-failure-detector/proto/detection"
 )
 
 const (
@@ -234,6 +236,53 @@ func validateMissing(missing []*pb.Missing) error {
 	return nil
 }
 
+// validateConnectionReport는 연결 보고의 필수 식별자, 시각, 연결 행, 누락 기록을 검사한다.
+func validateConnectionReport(r *pb.ConnectionReport) error {
+	if r == nil {
+		return errors.New("connection report is nil")
+	}
+	if r.AgentId == "" {
+		return errors.New("agent_id is required")
+	}
+	if r.Node == "" {
+		return errors.New("node is required")
+	}
+	if err := validateTimestamp("observed_at", r.ObservedAt); err != nil {
+		return err
+	}
+	if err := validateConnections(r.Connections); err != nil {
+		return err
+	}
+	return validateMissing(r.Missing)
+}
+
+// validateConnections는 각 연결 행의 필수 이름(namespace, pod, remote)과 RTT를 검사한다.
+// remote_namespace와 remote_service는 상대 이름을 붙이지 못하면 비어 있으므로 검사하지 않는다.
+func validateConnections(conns []*pb.Connection) error {
+	for i, c := range conns {
+		if c == nil {
+			return fmt.Errorf("connections[%d] is nil", i)
+		}
+		if c.Namespace == "" {
+			return fmt.Errorf("connections[%d].namespace is required", i)
+		}
+		if c.Pod == "" {
+			return fmt.Errorf("connections[%d].pod is required", i)
+		}
+		if c.Remote == "" {
+			return fmt.Errorf("connections[%d].remote is required", i)
+		}
+		if err := validateOptFloat(fmt.Sprintf("connections[%d].rtt_ms", i), c.RttMs); err != nil {
+			return err
+		}
+		// RTT는 음수일 수 없다. 다른 실수 지표와 달리 연결 행의 rtt_ms에만 적용하는 검사다.
+		if c.RttMs != nil && *c.RttMs < 0 {
+			return fmt.Errorf("connections[%d].rtt_ms must not be negative", i)
+		}
+	}
+	return nil
+}
+
 // validateHeartbeat는 하트비트의 필수 식별자, 시각(started_at, sent_at), 카운터 범위를 검사한다.
 func validateHeartbeat(hb *pb.Heartbeat) error {
 	if hb == nil {
@@ -258,6 +307,29 @@ func validateHeartbeat(hb *pb.Heartbeat) error {
 		return err
 	}
 	return validateUint64("dropped_reports", hb.DroppedReports)
+}
+
+// parseQueryRange는 조회 요청의 기간을 검사해 UTC 시각으로 바꾼다. to가 없으면 nil을 돌려준다.
+func parseQueryRange(req *detpb.QueryRequest) (time.Time, *time.Time, error) {
+	if req == nil {
+		return time.Time{}, nil, errors.New("request is required")
+	}
+	if err := validateTimestamp("from", req.From); err != nil {
+		return time.Time{}, nil, err
+	}
+	from := req.From.AsTime().UTC()
+
+	if req.To == nil {
+		return from, nil, nil
+	}
+	if err := validateTimestamp("to", req.To); err != nil {
+		return time.Time{}, nil, err
+	}
+	to := req.To.AsTime().UTC()
+	if !from.Before(to) {
+		return time.Time{}, nil, errors.New("from must be before to")
+	}
+	return from, &to, nil
 }
 
 // validateTimestamp는 필수 시각 필드가 존재하고, Protobuf 형식이 유효하며,

@@ -58,7 +58,7 @@ func run() int {
 	return 0
 }
 
-// newGRPCServer는 keepalive 정책과 3개의 gRPC 서비스(agent, detection, health)를 등록한 서버를 만든다.
+// newGRPCServer는 keepalive 정책과 5개의 gRPC 서비스(수집·조회, 연결 지도 수집·조회, health)를 등록한 서버를 만든다.
 func newGRPCServer(st *store.Store, now func() time.Time) (*grpc.Server, *health.Server) {
 	// Agent가 10초마다 보내는 keepalive ping을 서버가 과도한 요청으로 거부하지 않도록
 	// 최소 허용 간격을 5초로 낮추고, 활성 스트림이 없어도 ping을 허용한다.
@@ -75,7 +75,12 @@ func newGRPCServer(st *store.Store, now func() time.Time) (*grpc.Server, *health
 	pb.RegisterCollectorServer(gs, srv)
 	detpb.RegisterCollectorServer(gs, srv)
 
-	// 3) grpc.health.v1.Health: Kubernetes probe 및 클라이언트 준비 상태 확인용
+	// 3) agent.Topology: Agent의 연결 보고(ReportConnections) 수신
+	// 4) detection.Topology: Dashboard의 연결 조회(QueryConnections) 처리
+	pb.RegisterTopologyServer(gs, srv)
+	detpb.RegisterTopologyServer(gs, srv)
+
+	// 5) grpc.health.v1.Health: Kubernetes probe 및 클라이언트 준비 상태 확인용
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
 	hs.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)

@@ -164,6 +164,43 @@ func TestServeLifecycleAndHealth(t *testing.T) {
 	}
 }
 
+// TestServeTopology는 같은 gRPC 포트에서 연결 보고와 연결 조회가 왕복하는지 검증한다.
+func TestServeTopology(t *testing.T) {
+	now := time.Date(2026, 11, 30, 4, 30, 0, 0, time.UTC)
+	cfg := config.CollectorConfig{
+		DBPath:    filepath.Join(t.TempDir(), "collector.db"),
+		Retention: 24 * time.Hour,
+	}
+
+	addr, _, errCh := startServe(t, cfg, func() time.Time { return now }, time.Minute)
+	conn := dialAgentClient(t, addr)
+	waitForServing(t, conn, errCh)
+
+	rpcCtx, rpcCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer rpcCancel()
+
+	if _, err := pb.NewTopologyClient(conn).ReportConnections(rpcCtx, &pb.ConnectionReport{
+		AgentId:    "agent-a",
+		Node:       "node-a",
+		ObservedAt: timestamppb.New(now),
+		Connections: []*pb.Connection{
+			{Namespace: "boutique", Pod: "frontend-0", Remote: "10.96.0.10:7070", Established: 1},
+		},
+	}); err != nil {
+		t.Fatalf("ReportConnections: %v", err)
+	}
+
+	resp, err := detpb.NewTopologyClient(conn).QueryConnections(rpcCtx, &detpb.QueryRequest{
+		From: timestamppb.New(now.Add(-time.Hour)),
+	})
+	if err != nil {
+		t.Fatalf("QueryConnections: %v", err)
+	}
+	if len(resp.Reports) != 1 || len(resp.Connections) != 1 {
+		t.Fatalf("QueryConnections got reports=%d connections=%d, want 1, 1", len(resp.Reports), len(resp.Connections))
+	}
+}
+
 // TestServeRetentionLoop는 시작 시 만료 삭제와 주기적 보존 삭제 루프가 기대대로 동작하는지 검증한다.
 func TestServeRetentionLoop(t *testing.T) {
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
@@ -259,7 +296,7 @@ func TestServeRetentionLoop(t *testing.T) {
 	}
 }
 
-// TestNewGRPCServerHealthStatus는 3개 gRPC 서비스 등록과 Health 상태 전이(SERVING→NOT_SERVING)를 검증한다.
+// TestNewGRPCServerHealthStatus는 5개 gRPC 서비스 등록과 Health 상태 전이(SERVING→NOT_SERVING)를 검증한다.
 func TestNewGRPCServerHealthStatus(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "collector.db")
 	st, err := store.Open(dbPath)
@@ -274,7 +311,11 @@ func TestNewGRPCServerHealthStatus(t *testing.T) {
 	}
 
 	info := gs.GetServiceInfo()
-	for _, svc := range []string{"agent.Collector", "detection.Collector", "grpc.health.v1.Health"} {
+	for _, svc := range []string{
+		"agent.Collector", "detection.Collector",
+		"agent.Topology", "detection.Topology",
+		"grpc.health.v1.Health",
+	} {
 		if _, ok := info[svc]; !ok {
 			t.Errorf("service %q is not registered on gRPC server", svc)
 		}
